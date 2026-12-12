@@ -1,6 +1,6 @@
 # OpenAI Responses integration
 
-Engine release target is 2.0.0. The additions retain contract version `"1"`.
+Engine release target is 1.7.0. The additions retain contract version `"1"`.
 This design covers the three GPT-6.3 Astra launch capabilities and the Responses API features that fit the engine's tool and billing contracts.
 
 ## Request contract
