@@ -51,6 +51,7 @@ import {
   observeQueueWait,
   statusClass,
 } from '../metrics.js'
+import { MEDIA_INPUT_RESERVE } from '../providers/openai-responses.js'
 import { ownerOf, type ResolvedModel } from '../providers/factory.js'
 import type { LlmCandidate } from './validate.js'
 import {
@@ -174,6 +175,8 @@ class RunExecution {
   private contextBase: { call: UsageCall; messagesBefore: number } | null = null
   private steps = 0
   private toolCallsUsed = 0
+  private openaiResult: RunResult['openai']
+  private openaiImageBytes = 0
   private cacheCreated = false
   /** tool + args keys of calls from previous steps — the loop detector (SPEC §6.7). */
   private readonly seenCalls = new Set<string>()
@@ -526,6 +529,25 @@ class RunExecution {
 
       const partialByLength = outcome.finishReason === 'length'
       const message = this.pushAssistant(outcome.parts, partialByLength)
+      if (message && !partialByLength && outcome.openaiReplay && this.plan.outputChecks.length === 0) {
+        message.openai_replay = outcome.openaiReplay
+      }
+      if (outcome.openaiResult) {
+        const { structured_output, assets, citations } = outcome.openaiResult
+        const boundedAssets = assets?.filter((asset) => {
+          if (asset.type !== 'image') return true
+          if (this.openaiImageBytes + asset.base64.length > 4 * 1024 * 1024) return false
+          this.openaiImageBytes += asset.base64.length
+          return true
+        })
+        this.openaiResult = {
+          ...(structured_output ? { structured_output } : {}),
+          ...(assets || this.openaiResult?.assets
+            ? { assets: [...(this.openaiResult?.assets ?? []), ...(boundedAssets ?? [])].slice(0, 32) } : {}),
+          ...(citations || this.openaiResult?.citations
+            ? { citations: [...(this.openaiResult?.citations ?? []), ...(citations ?? [])].slice(0, 100) } : {}),
+        }
+      }
       this.emitStepEvent(step, outcome)
       if (outcome.toolCalls.length > 0 && message) this.dropInterimBlocks(step, message)
 
@@ -535,7 +557,7 @@ class RunExecution {
           this.finish('stopped_limit', 'max_tokens')
           return
         }
-        if (outcome.text.trim().length === 0) {
+        if (outcome.text.trim().length === 0 && !outcome.openaiResult?.assets?.length) {
           if (final) {
             this.finishWithFallback(final, 'empty_text')
             return
@@ -571,7 +593,7 @@ class RunExecution {
           log.info('final_answer', { run_id: this.record.runId, step, limit: final, outcome: 'model' })
         } else if (reask) {
           log.info('empty_answer', { run_id: this.record.runId, step, outcome: 'model' })
-        } else if (this.continueForInbox(step)) {
+        } else if (!this.resolved.responses?.persistent && this.continueForInbox(step)) {
           // §4.11: the answer stands, the queued messages get their own step; no await between
           // this look at the inbox and finish(), so nothing can slip in between
           continue
@@ -682,7 +704,7 @@ class RunExecution {
       systemTokens: this.systemTokens,
       toolTokens: this.toolTokens,
       reserveTokens: this.maxTokens,
-      contextWindow: this.resolved.contextWindow,
+      contextWindow: Math.min(this.resolved.contextWindow, (this.resolved.maxInputTokens ?? Infinity) + this.maxTokens),
       dates: { timezone: this.timezone, texts: this.texts },
       ...(this.skills.enabled ? { pinned: (block) => this.skills.isPinned(block) } : {}),
     })
@@ -776,6 +798,18 @@ class RunExecution {
         cacheRead: this.cacheCreated ? cacheable : 0,
         output: this.maxTokens,
       }
+      const hasMedia = this.resolved.responses && prompt.messages.some((message) => message.role === 'user' &&
+        Array.isArray(message.content) && message.content.some((part) =>
+          part.type === 'text' && part.providerOptions?.openaiResponses?.media))
+      const accountedHistory = hasMedia
+        ? Math.max(prompt.historyTokens, MEDIA_INPUT_RESERVE - this.systemTokens - this.toolTokens)
+        : prompt.historyTokens
+      if (hasMedia) estimate.input = Math.max(estimate.input, MEDIA_INPUT_RESERVE)
+      if (this.resolved.responses && this.llm.pricing &&
+          this.llm.pricing.cache_write > this.llm.pricing.input) {
+        estimate.cacheWrite = estimate.input
+        estimate.input = 0
+      }
       if (mode === 'main') this.lastBudgetEstimate = estimate
       const budget = checkBudgets(this.usage, estimate, plan.limits, this.llm.pricing)
       if (!budget.ok) {
@@ -840,6 +874,10 @@ class RunExecution {
         outcome = await streamStep({
           texts: this.texts,
           model: this.resolved.model,
+          ...(this.resolved.responses ? {
+            responses: this.resolved.responses,
+            openaiDisableHosted: step >= plan.limits.max_steps,
+          } : {}),
           provider: ownerOf(this.resolved),
           messages: prompt.messages,
           // a provider that calls tools even with none simply does not get them on such steps (SPEC §9.2)
@@ -888,7 +926,7 @@ class RunExecution {
       }
 
       if (outcome.aborted) {
-        this.recordAttempt(outcome, 'unknown', prompt.historyTokens, attempt)
+        this.recordAttempt(outcome, outcome.openaiUsage && outcome.usage ? 'ok' : 'unknown', accountedHistory, attempt)
         if (repair) return 'aborted'
         this.pushAssistant(outcome.parts, true)
         this.finishAborted()
@@ -896,20 +934,22 @@ class RunExecution {
       }
 
       if (!outcome.failure) {
-        this.recordAttempt(outcome, 'ok', prompt.historyTokens, attempt)
+        this.recordAttempt(outcome, 'ok', accountedHistory, attempt)
         if (prompt.dropStaleThinking) this.logDroppedThinking(outcome, step)
         return outcome
       }
 
-      this.recordAttempt(outcome, outcome.failure.kind, prompt.historyTokens, attempt)
+      if (!outcome.noAttempt) {
+        this.recordAttempt(outcome, outcome.openaiUsage && outcome.usage ? 'ok' : outcome.failure.kind, accountedHistory, attempt)
+      }
       const rateLimited = outcome.failure.code === 'provider_rate_limited'
       // any failure before content moves to the next entry instead of retrying this one (SPEC §9.5)
-      const fallback = !outcome.sawContent && this.canFallback()
+      const fallback = !outcome.noRetry && !outcome.sawContent && this.canFallback()
       // no retry after the first content event (below); 429 has its own ladder
       const retry: { delayMs: number | null; skipped: 'retries_exhausted' | 'run_deadline' | 'llm_fallback' | undefined } =
         fallback
           ? { delayMs: null, skipped: 'llm_fallback' }
-          : outcome.sawContent || !outcome.failure.retriable
+          : outcome.noRetry || outcome.sawContent || !outcome.failure.retriable
           ? { delayMs: null, skipped: undefined }
           : rateLimited
             ? this.rateLimitRetryDelay(rateLimitRetries + 1, outcome.failure.retryAfterMs)
@@ -949,10 +989,11 @@ class RunExecution {
         if (repair) return 'failed'
         this.pushAssistant(outcome.parts, true)
         this.sealUnresolvedToolCalls('not_executed: stream_interrupted', 'not_executed')
-        this.finish('failed', 'provider_stream_interrupted', {
-          code: 'provider_stream_interrupted',
+        const code = outcome.noRetry && !outcome.failure.retriable ? outcome.failure.code : 'provider_stream_interrupted'
+        this.finish('failed', code, {
+          code,
           message: outcome.failure.message,
-          retriable: true,
+          retriable: code === 'provider_stream_interrupted',
           ...(outcome.failure.providerStatus ? { provider_status: outcome.failure.providerStatus } : {}),
           ...(outcome.failure.providerBody ? { provider_body: outcome.failure.providerBody } : {}),
         })
@@ -984,7 +1025,7 @@ class RunExecution {
         continue
       }
 
-      if (mode !== 'main') return 'failed'
+      if (mode !== 'main' && outcome.failure.code !== 'run_timeout') return 'failed'
       this.finish('failed', outcome.failure.code, {
         code: outcome.failure.code,
         message: outcome.failure.message,
@@ -1111,6 +1152,7 @@ class RunExecution {
         finishReason: outcome.finishReason,
         durationMs: outcome.durationMs,
         providerRequestId: outcome.providerRequestId,
+        openai: outcome.openaiUsage,
         estimated: false,
       })
       logAttempt()
@@ -1132,6 +1174,7 @@ class RunExecution {
         finishReason: outcome.finishReason,
         durationMs: outcome.durationMs,
         providerRequestId: outcome.providerRequestId,
+        openai: outcome.openaiUsage,
         estimated: false,
       })
       this.noteContextCall(call)
@@ -1161,6 +1204,7 @@ class RunExecution {
       finishReason: outcome.finishReason,
       durationMs: outcome.durationMs,
       providerRequestId: outcome.providerRequestId,
+      openai: outcome.openaiUsage,
       estimated: true,
       // a cut-off attempt holds the full max_tokens in the budget (SPEC §10.2.3)
       ...(kind === 'unknown' ? { reservedOutput: this.maxTokens } : {}),
@@ -2108,6 +2152,11 @@ class RunExecution {
     const context = this.contextUsage()
     const retention = record.acked ? deps.config.runRetentionMs : deps.config.runRetentionUnackedMs
 
+    const { structured_output, ...openaiArtifacts } = this.openaiResult ?? {}
+    const openai = {
+      ...openaiArtifacts,
+      ...(structured_output && status === 'completed' && !this.fallbackAnswer ? { structured_output } : {}),
+    }
     const result: RunResult = {
       contract_version: CONTRACT_VERSION,
       run_id: record.runId,
@@ -2136,6 +2185,7 @@ class RunExecution {
       ...(plan.limits.max_presentations != null ? { presentations: this.presentations } : {}),
       ...(plan.request.llm_is_array ? { llm_used: this.llmRef(), llm_fallbacks: this.llmFallbacks } : {}),
       ...(inboxUsed ? { pending_messages: pending } : {}),
+      ...(Object.keys(openai).length ? { openai } : {}),
       error: error ?? null,
     }
 

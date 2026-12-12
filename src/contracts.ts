@@ -25,10 +25,16 @@ export const EventPartSchema = z.object({
   data: z.unknown().optional(),
 })
 
+export const OpenAIFilePartSchema = z.object({
+  type: z.enum(['audio', 'video']),
+  file_id: z.string().regex(/^file-[A-Za-z0-9_-]{1,120}$/),
+})
+
 export const ContentPartSchema = z.discriminatedUnion('type', [
   TextPartSchema,
   ImagePartSchema,
   EventPartSchema,
+  OpenAIFilePartSchema,
 ])
 
 export const ToolCallPartSchema = z.object({
@@ -73,6 +79,7 @@ export const AssistantMessageSchema = z.object({
   role: z.literal('assistant'),
   content: z.array(AssistantPartSchema),
   partial: z.literal(true).optional(),
+  openai_replay: z.string().max(262_144).optional(),
   ...MessageEnvelope,
 })
 
@@ -221,6 +228,37 @@ export const LlmParamsSchema = z
   .loose() // unknown ones — warn and dropped (SPEC §9.3)
   .default({})
 
+const OpenAIHostedToolSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('web_search') }),
+  z.strictObject({
+    type: z.literal('file_search'),
+    vector_store_ids: z.array(z.string().regex(/^vs_[A-Za-z0-9_-]{1,120}$/)).min(1).max(10),
+  }),
+  z.strictObject({ type: z.literal('image_generation') }),
+  z.strictObject({ type: z.literal('code_interpreter') }),
+])
+
+export const OpenAIResponsesSchema = z.strictObject({
+  persistent: z.boolean().optional(),
+  background: z.boolean().optional(),
+  completion_window: z.enum(['soonest', '2h', '8h']).optional(),
+  reasoning_mode: z.enum(['standard', 'pro']).optional(),
+  reasoning_effort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
+  reasoning_summary: z.enum(['auto', 'concise', 'detailed']).optional(),
+  service_tier: z.enum(['auto', 'default', 'flex', 'priority', 'fast', 'ultrafast']).optional(),
+  verbosity: z.enum(['low', 'medium', 'high']).optional(),
+  json_schema: z.strictObject({
+    name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    schema: z.record(z.string(), z.unknown()),
+  }).optional(),
+  cache_ttl: z.enum(['30m', '12h']).optional(),
+  compact_threshold: z.number().int().min(1000).max(900_000).optional(),
+  hosted_tools: z.array(OpenAIHostedToolSchema).max(4).optional(),
+  max_hosted_tool_calls: z.number().int().min(1).max(64).optional(),
+})
+
+export type OpenAIResponsesOptions = z.infer<typeof OpenAIResponsesSchema>
+
 export const LlmSchema = z.object({
   provider: z.enum(PROVIDER_IDS),
   model: z.string().min(1),
@@ -232,6 +270,7 @@ export const LlmSchema = z.object({
   context_window_tokens: z.number().int().positive().nullish(),
   capabilities: CapabilitiesOverrideSchema.nullish(),
   params: LlmParamsSchema,
+  openai_responses: OpenAIResponsesSchema.optional(),
   pricing: PricingSchema.nullish(),
 })
 
@@ -497,6 +536,12 @@ export interface UsageCall {
   cache_read_tokens: number
   cache_write_tokens: number
   reasoning_tokens: number
+  openai?: {
+    service_tier?: string
+    cache_write_30m_tokens?: number
+    cache_write_12h_tokens?: number
+    hosted_tool_calls?: number
+  }
   finish_reason: string | null
   duration_ms: number
   provider_request_id: string | null
@@ -624,6 +669,11 @@ export interface RunResult {
   llm_fallbacks?: LlmFallback[]
   /** Accepted inbox messages never appended to the history; only if the run accepted any (SPEC §4.11). */
   pending_messages?: UserMessage[]
+  openai?: {
+    structured_output?: true
+    citations?: Array<{ url: string; title: string }>
+    assets?: Array<{ type: 'image'; base64: string } | { type: 'file'; file_id: string; container_id: string; filename: string }>
+  }
   error: RunErrorBody | null
 }
 

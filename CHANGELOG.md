@@ -4,6 +4,25 @@ All notable changes to theloop. The contract is versioned separately (`contract_
 [SPEC.md](SPEC.md)); every change below is additive to it. Releases follow semver: no breaking
 changes within 1.x.
 
+## v2.0.0 — 2026-12-12
+
+**The OpenAI Responses release.** GPT-6.3 Astra can work toward one goal across HTTP tool
+calls in persistent mode, analyze audio and video from OpenAI Files, and use the larger
+Astra context and output limits. The Responses transport is opt-in under contract `"1"`.
+
+- **Persistent reasoning and background jobs.** Poll by response ID, continue the same
+  provider deadline after tool results, cancel active jobs, and keep the normal callback.
+- **Responses controls.** Stream foreground text and reasoning summaries, request strict
+  JSON, choose a supported service tier or reasoning mode, and configure cache retention,
+  compaction and background completion windows.
+- **Native tools with their own budget.** Enable web search, file search, image generation,
+  and Code Interpreter. The full result can include citations and generated assets.
+- **Metering and replay.** Record cache-write tiers and provider processing tier. Preserve
+  eligible provider history in authenticated replay data returned with assistant messages.
+
+See [SPEC §9.7](SPEC.md#97-openai-responses) for API details and [the design](docs/openai-responses.md)
+for the lifecycle and billing decisions.
+
 ## v1.6.0 — 2026-11-22
 
 **The run inbox.** A running run can now take new user messages: a follow-up typed while the

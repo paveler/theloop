@@ -313,6 +313,7 @@ maximum size of any incoming request body is `MAX_REQUEST_BYTES` (env, default 1
 | `llm.gigachat_scope` | no | `gigachat` only: `GIGACHAT_API_PERS \| GIGACHAT_API_B2B \| GIGACHAT_API_CORP`. Empty → env `GIGACHAT_SCOPE`. The scope must match the key, otherwise the provider's OAuth refuses (§9.1). Ignored for other providers. |
 | `llm.context_window_tokens` | no | Model window for context trimming (§5.1). Absent → built-in model profile; no profile → `MAX_CONTEXT_FALLBACK` (env, 128k). |
 | `llm.capabilities` | no | `{ parallel_tools?, usage_in_stream? }` for `openai-compatible`; conservative defaults (§9.2). |
+| `llm.openai_responses` | no | Opt in to the OpenAI Responses adapter (§9.7). |
 | `llm.params` | no | `temperature`, `top_p`, `stop`, `seed`, `thinking`, `cache` (§9.3). Unknown params → warning, dropped. |
 | `llm.pricing` | no | If present, the engine returns `usage.cost` and can enforce `limits.max_cost` (§8.3). |
 | `system` | no | Dates are never put here by the engine (§9.4). |
@@ -1940,6 +1941,77 @@ vLLM is the one for load (batching, real concurrency, tool parsers). Points that
 - `npm run smoke:local` (not in CI) checks a live server: a tool call and an answer that uses it,
   usage, a cancel mid-stream, an oversized history trimmed by the engine.
 
+### 9.7 OpenAI Responses
+
+For `llm.provider: "openai"`, an optional `llm.openai_responses` object selects
+`POST /v1/responses` through the named provider's controlled egress. Empty options select a
+streamed, unretained response with encrypted reasoning included for client-owned replay.
+The engine still executes HTTP function calls after one completed provider step. Functions
+use `strict: false` and preserve their call IDs. The Chat Completions path remains the
+default when the object is absent.
+
+| Option | Accepted values and behavior |
+| --- | --- |
+| `persistent` | `true` for GPT-6.3 Astra. Enables background mode, the hosted `clock` tool, and a 24-hour provider reasoning deadline. Requires a single candidate without fixed thinking, `output_checks`, or write tools. |
+| `background` | `true` stores the provider response and polls it by ID. SSE emits any answer text when the provider finishes the step. The engine cancels a known active response on run cancellation, timeout, or shutdown using a bounded request. |
+| `completion_window` | `soonest`, `2h`, or `8h` in background mode. Discounted windows use the default processing tier. Related steps share a provider scheduling identifier. |
+| `reasoning_effort`, `reasoning_mode`, `reasoning_summary` | Fixed effort `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. GPT-6.3 Astra accepts `low` through `max` and Standard mode. `standard` / `pro` and summaries `auto` / `concise` / `detailed` are forwarded where applicable. Existing `thinking` maps to fixed effort if no explicit effort was specified. |
+| `service_tier` | `auto`, `default`, `flex`, `priority`, `fast`, or `ultrafast`. GPT-6.3 Astra rejects the Ultrafast setting. Provider access and model availability still apply. |
+| `verbosity`, `json_schema` | Verbosity `low` / `medium` / `high`. `json_schema: { name, schema }` selects OpenAI strict structured output, requires a single candidate, and cannot be combined with `output_checks`. The top level must be an object with `additionalProperties: false`; OpenAI's supported subset applies. |
+| `cache_ttl`, `compact_threshold` | Cache retention `30m` / `12h` and optional provider compaction threshold from 1,000 to 900,000 tokens. The engine estimates and trims context as usual. |
+| `hosted_tools`, `max_hosted_tool_calls` | Distinct `web_search`, `file_search` with `vector_store_ids`, `image_generation`, or `code_interpreter`. The separate hosted run budget of 1–64 is mandatory if any are declared. File search requires the caller's OpenAI API key in the request. |
+
+GPT-6.3 Astra Responses profiles use 1,050,000 context tokens, with 922,000 maximum input
+and 128,000 maximum output per attempt. The minimum explicit `limits.max_tokens` is 16 for
+Responses. `params.stop` and `params.seed` are unsupported on this transport. Project
+policy, model capability and API availability can still reject otherwise valid requests.
+
+User messages may include `{ "type": "audio", "file_id": "file-…" }` or the corresponding
+`video` part. They require a single GPT-6.3 Astra Responses candidate and a request API key.
+The harness uploads the files to that OpenAI project. The engine submits the IDs and adds
+the hosted `video_read` tool when needed. It reserves 922,000 input tokens before each
+attempt that includes media. A request using the default total-token budget therefore needs
+a higher `limits.max_total_tokens` to submit media. Run inbox messages retain their §4.11
+content types.
+
+The HTTP function budget remains all-or-nothing (§10.1). Hosted calls happen inside model
+inference and use the separate hosted budget. Declared hosted tools with external activity
+are omitted at text-only boundaries and on the last allowed step. Clock and video are model
+infrastructure. They can still be selected on text-only steps. OpenAI's request cap includes
+those native calls when it applies. Ambiguous submissions with a paid hosted grant consume
+the grant conservatively. Remote MCP, shell, patching and computer interactions use
+harness-owned HTTP tools under §6.
+
+A complete assistant message can carry `openai_replay`, an authenticated versioned string
+up to 256 KiB. Harnesses may save it with the message and return it unchanged. It carries
+ordered provider output items and binds them to the assembled input, visible content, model,
+origin and provider key. The engine replays them only if these bindings match. Other
+providers ignore the field. Incomplete output and edited output-check drafts are ineligible.
+
+Background creation and polling together constitute one provider attempt. After
+acceptance, the engine never creates a replacement job on a retrieval failure. A background
+create with ambiguous acceptance forbids both retry and fallback. Persistent continuation
+uses the previous response ID and a new appended input tail only while the original prefix
+matches. The engine keeps the first absolute reasoning cutoff. An inbox item that arrives
+in time for a tool continuation can enter that step. A new turn after a persistent final
+answer stays in `pending_messages`. Deadline expiry fails with `run_timeout` and retains
+available text. Runs remain in-process and are lost on process restart.
+
+A single background candidate can request up to 86,400,000 ms total run time with the
+existing 120,000 ms default. Above 600,000 ms the request must use a callback and `wait: false`.
+The engine does not auto-renew the provider deadline.
+
+An optional `RunResult.openai` carries URL citations, file references or bounded generated
+images, and `structured_output: true` only for a completed and schema-valid model answer.
+These fields are absent from the run-token projection and SSE. Image data is capped at
+4 MiB of base64 per run. A usage record can include the actual service tier, 30-minute and
+12-hour cache-write counts, and hosted call counts under `usage.calls[].openai`. Token cost
+uses the caller's rates and is marked estimated for Responses. Rates should account for
+tier and the long-context threshold, including all tokens in a long-context request.
+Separate provider charges such as native tool calls are outside this token estimate.
+The engine rejects `max_cost` with media, paid hosted tools, persistent reasoning or
+provider compaction.
+
 ## 10. Limits and timeouts
 
 | `limits.` | Default | Server ceiling | When exceeded |
@@ -1952,7 +2024,7 @@ vLLM is the one for load (batching, real concurrency, tool parsers). Points that
 | `final_answer` (bool) | `true` | — | `false` — the pre-1.2 behavior: `max_steps` / `max_tool_calls` end the run at once, without an answer, and an empty answer is not re-asked (§10.1 rule 8) |
 | `max_total_tokens` (the **full** prompt input including cache read / write, + output; all attempts) | 200 000 | 1 000 000 | `stopped_limit / max_total_tokens` — an estimated budget, checked before every attempt (§10.2) |
 | `max_cost` (needs `pricing`) | — | — | `stopped_limit / max_cost` — an estimated budget, checked before every attempt (§10.2) |
-| `timeout_ms` (run; waiting for a provider slot §11.6 is included) | 120 000 | 600 000 | `failed / run_timeout`, partial kept; ran out in the provider queue — `failed / provider_queue_timeout` |
+| `timeout_ms` (run; waiting for a provider slot §11.6 is included) | 120 000 | 600 000 (86 400 000 for a single background Responses candidate, §9.7) | `failed / run_timeout`, partial kept; ran out in the provider queue — `failed / provider_queue_timeout` |
 | `tools[].timeout_ms` | 30 000 | 300 000 | tool error |
 | `tool_result_max_bytes` | 32 768 | 262 144 | truncation with a marker |
 

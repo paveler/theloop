@@ -83,6 +83,10 @@ export interface Texts {
   internalError: string
   runTimeout(ms: number): string
   queueTimeout(provider: string, waitedMs: number, queueDepth: number, limit: number): string
+  openaiDeadline: string
+  openaiPrefix: string
+  openaiRefusal: string
+  openaiIncomplete: string
   streamWithoutFinish: string
   contextTooLarge: string
   providerKeyRejected: string
@@ -187,6 +191,10 @@ const ru: Texts = {
   runTimeout: (ms) => `run не уложился в ${ms} мс`,
   queueTimeout: (provider, waitedMs, queueDepth, limit) =>
     `не дождались слота провайдера ${provider} за ${waitedMs} мс (очередь ${queueDepth}, потолок ${limit})`,
+  openaiDeadline: 'Истёк срок выполнения задачи OpenAI.',
+  openaiPrefix: 'Не удалось продолжить задачу OpenAI после изменения истории.',
+  openaiRefusal: 'Модель OpenAI отказалась отвечать.',
+  openaiIncomplete: 'OpenAI не завершил ответ.',
   streamWithoutFinish: 'стрим завершился без finish-step',
   contextTooLarge: 'контекст не помещается в окно модели',
   providerKeyRejected: 'провайдер отверг ключ (HTTP 401)',
@@ -289,6 +297,10 @@ const en: Texts = {
   runTimeout: (ms) => `the run did not finish within ${ms} ms`,
   queueTimeout: (provider, waitedMs, queueDepth, limit) =>
     `no ${provider} provider slot within ${waitedMs} ms (queue ${queueDepth}, limit ${limit})`,
+  openaiDeadline: 'The OpenAI reasoning deadline expired.',
+  openaiPrefix: 'The OpenAI response cannot continue after a history change.',
+  openaiRefusal: 'The OpenAI model refused to answer.',
+  openaiIncomplete: 'OpenAI did not complete the response.',
   streamWithoutFinish: 'the stream ended without finish-step',
   contextTooLarge: 'the context does not fit the model window',
   providerKeyRejected: 'the provider rejected the key (HTTP 401)',

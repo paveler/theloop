@@ -53,7 +53,7 @@ export function estimateMessageTokens(message: StoredMessage, dates?: DateEstima
     for (const part of message.content) {
       if (part.type === 'text') sum += estimateTokens(part.text)
       else if (part.type === 'image') sum += IMAGE_TOKENS
-      else sum += estimateTokens(eventToText(part.name, part.data))
+      else if (part.type === 'event') sum += estimateTokens(eventToText(part.name, part.data))
     }
     return sum
   }
@@ -115,7 +115,7 @@ export function describeMessage(message: StoredMessage, view?: DescribeView): st
   if (message.role === 'user') {
     text = message.content
       .map((part) => {
-        if (part.type === 'image') return '[image]'
+        if (part.type !== 'text' && part.type !== 'event') return '[' + part.type + ']'
         if (!keep('messages')) return OMITTED
         return part.type === 'text' ? part.text : eventToText(part.name, part.data)
       })
@@ -387,6 +387,12 @@ export async function toModelMessages(
           content.push({ type: 'text', text: part.text })
         } else if (part.type === 'event') {
           content.push({ type: 'text', text: eventToText(part.name, part.data) })
+        } else if (part.type !== 'image') {
+          content.push({
+            type: 'text',
+            text: '',
+            providerOptions: { openaiResponses: { media: part.type, fileId: part.file_id } },
+          })
         } else {
           const image = await options.resolveImage(part.url)
           content.push({ type: 'image', image: image.data, mediaType: image.mediaType })
@@ -430,8 +436,13 @@ export async function toModelMessages(
           })
         }
       }
-      if (content.length === 0) continue
-      out.push({ role: 'assistant', content } as AssistantModelMessage)
+      const replay = options.provider === 'openai-responses' && !message.partial ? message.openai_replay : undefined
+      if (content.length === 0 && !replay) continue
+      out.push({
+        role: 'assistant',
+        content,
+        ...(replay ? { providerOptions: { openaiResponses: { replay } } } : {}),
+      } as AssistantModelMessage)
       continue
     }
 
@@ -487,7 +498,7 @@ function appendDate(
   if (mode.separate) {
     if (last && mode.markBefore) withCacheControl(last)
     content.push({ type: 'text', text: dateLine })
-  } else if (last?.type === 'text') {
+  } else if (last?.type === 'text' && !last.providerOptions?.openaiResponses) {
     content[content.length - 1] = { ...last, text: `${last.text}\n\n${dateLine}` }
   } else {
     content.push({ type: 'text', text: dateLine })

@@ -16,6 +16,7 @@ import {
 } from '../contracts.js'
 import type { EgressClient } from '../egress/client.js'
 import { EngineError } from '../errors.js'
+import { ASTRA, LONG_RUN_TIMEOUT } from '../providers/openai-responses.js'
 import { log } from '../log.js'
 import type { ModelFactory, ResolvedModel } from '../providers/factory.js'
 import { validateImages } from './images.js'
@@ -62,6 +63,7 @@ export function validateRunRequest(
     throw new EngineError('bad_request', `invalid body: ${path ? `${path}: ` : ''}${issue?.message ?? ''}`.trim())
   }
   const request = parsed.data
+  validateResponses(request)
 
   // history invariant: every tool_call has a paired tool message, and the history ends
   // with user or tool (SPEC §5)
@@ -149,6 +151,62 @@ function assertSkills(request: RunRequest): void {
   })
 }
 
+function validateResponses(request: RunRequest): void {
+  const hasMedia = request.messages.some((message) => message.role === 'user' &&
+    message.content.some((part) => part.type === 'audio' || part.type === 'video'))
+  const long = (request.limits.timeout_ms ?? 0) > LIMIT_CAPS.timeout_ms
+  for (const [index, llm] of request.llm_chain.entries()) inEntry(request, index, () => {
+    const options = llm.openai_responses
+    const astra = llm.provider === 'openai' && ASTRA.test(llm.model)
+    const reject = (message: string): never => { throw new EngineError('bad_request', message) }
+    if (hasMedia && (!options || !astra || !llm.api_key || request.llm_chain.length !== 1)) {
+      reject('Audio and video require a single GPT-6.3 Astra Responses candidate with a request API key')
+    }
+    if (!options) return
+    if (llm.provider !== 'openai') reject('llm.openai_responses requires provider openai')
+    if (llm.params.stop || llm.params.seed != null) reject('Responses does not support stop or seed')
+    if ((request.limits.max_tokens ?? 16) < 16) reject('Responses requires limits.max_tokens of at least 16')
+    if (options.reasoning_effort && llm.params.thinking) reject('Specify reasoning_effort or thinking')
+    if (astra && (options.reasoning_mode === 'pro' || options.service_tier === 'ultrafast')) {
+      reject('GPT-6.3 Astra supports Standard reasoning and does not support Ultrafast')
+    }
+    if (options.completion_window && (!options.background && !options.persistent ||
+        options.completion_window !== 'soonest' && options.service_tier && options.service_tier !== 'default')) {
+      reject('Completion windows require background mode and discounted windows require the default tier')
+    }
+    if (astra && (options.reasoning_effort === 'none' || options.reasoning_effort === 'minimal')) {
+      reject('GPT-6.3 Astra supports reasoning effort low through max')
+    }
+    if (options.persistent && (!astra || options.reasoning_effort || llm.params.thinking || options.background === false)) {
+      reject('Persistent reasoning requires GPT-6.3 Astra, background mode and no fixed reasoning effort')
+    }
+    if (options.persistent && (request.llm_chain.length !== 1 || request.tools.some((tool) => tool.effect === 'write') ||
+        (request.output_checks?.length ?? 0) > 0)) {
+      reject('Persistent reasoning requires a single candidate without write tools or output checks')
+    }
+    if (options.json_schema && ((request.output_checks?.length ?? 0) > 0 || request.llm_chain.length !== 1)) {
+      reject('OpenAI structured output requires a single candidate without output checks')
+    }
+    if (options.json_schema && (options.json_schema.schema.type !== 'object' ||
+        options.json_schema.schema.additionalProperties !== false)) {
+      reject('OpenAI structured output requires a strict JSON object schema')
+    }
+    const hosted = options.hosted_tools ?? []
+    const kinds = new Set(hosted.map((tool) => tool.type))
+    if (kinds.size !== hosted.length || Boolean(hosted.length) !== Boolean(options.max_hosted_tool_calls)) {
+      reject('Hosted tools require distinct types and max_hosted_tool_calls')
+    }
+    if (kinds.has('file_search') && !llm.api_key) reject('File search requires a request API key')
+    if (request.limits.max_cost != null && (hasMedia || hosted.length > 0 || options.persistent || options.compact_threshold != null)) {
+      reject('max_cost is unavailable with Responses media, hosted tools, persistent reasoning or compaction')
+    }
+    if (long && (options.background || options.persistent) &&
+        (request.wait || !request.callback || request.llm_chain.length !== 1)) {
+      reject('Long Responses runs require one candidate, wait false and a callback')
+    }
+  })
+}
+
 const KNOWN_PARAMS = new Set(['temperature', 'top_p', 'stop', 'seed', 'thinking', 'cache'])
 
 function warnUnknownParams(llm: Llm): void {
@@ -183,6 +241,8 @@ function assertSameCurrency(chain: readonly Llm[]): void {
  */
 export function resolveLimits(request: RunRequest, providerMaxTokens: number): Limits {
   const input = request.limits
+  const responses = request.llm_chain.length === 1 ? request.llm_chain[0]?.openai_responses : undefined
+  const timeoutCap = responses?.background || responses?.persistent ? LONG_RUN_TIMEOUT : LIMIT_CAPS.timeout_ms
   const limits: Limits = {
     max_steps: Math.min(input.max_steps ?? LIMIT_DEFAULTS.max_steps, LIMIT_CAPS.max_steps),
     max_tokens: Math.min(input.max_tokens ?? LIMIT_DEFAULTS.max_tokens, providerMaxTokens),
@@ -194,7 +254,7 @@ export function resolveLimits(request: RunRequest, providerMaxTokens: number): L
       input.max_total_tokens ?? LIMIT_DEFAULTS.max_total_tokens,
       LIMIT_CAPS.max_total_tokens,
     ),
-    timeout_ms: Math.min(input.timeout_ms ?? LIMIT_DEFAULTS.timeout_ms, LIMIT_CAPS.timeout_ms),
+    timeout_ms: Math.min(input.timeout_ms ?? LIMIT_DEFAULTS.timeout_ms, timeoutCap),
     tool_result_max_bytes: Math.min(
       input.tool_result_max_bytes ?? LIMIT_DEFAULTS.tool_result_max_bytes,
       LIMIT_CAPS.tool_result_max_bytes,
