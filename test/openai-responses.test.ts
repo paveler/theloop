@@ -203,6 +203,16 @@ describe('OpenAI Responses safeguards', () => {
     expect(result.usage.calls).toMatchObject([{ status: 'ok', output_tokens: 24 }])
   })
 
+  it('refuses persistent continuation when an output item cannot be replayed', async () => {
+    const { local, post } = await setup((_body, _req, res) =>
+      json(res, 200, terminal('resp_test', [DEADLINE, { type: 'future_item' }, CALL])))
+    const result = await (await post(request({ persistent: true }, { tools: [lookup(local.url + '/tool')] }))).json() as RunResult
+    expect(result.status).toBe('failed')
+    expect(result.error).toMatchObject({ code: 'provider_error', retriable: false })
+    expect(result.tool_calls).toEqual([])
+    expect(local.requests.map((req) => req.path)).toEqual(['/v1/responses'])
+  })
+
   it('reports persistent deadline expiry and retains the partial answer', async () => {
     const { post } = await setup((_body, _req, res) => {
       json(res, 200, { ...terminal('resp_expired', [TEXT]), status: 'incomplete',

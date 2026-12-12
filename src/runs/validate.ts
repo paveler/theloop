@@ -196,6 +196,7 @@ function validateResponses(request: RunRequest): void {
     if (kinds.size !== hosted.length || Boolean(hosted.length) !== Boolean(options.max_hosted_tool_calls)) {
       reject('Hosted tools require distinct types and max_hosted_tool_calls')
     }
+    if (hosted.length && request.llm_chain.length !== 1) reject('Hosted tools require a single Responses candidate')
     if (kinds.has('file_search') && !llm.api_key) reject('File search requires a request API key')
     if (request.limits.max_cost != null && (hasMedia || hosted.length > 0 || options.persistent || options.compact_threshold != null)) {
       reject('max_cost is unavailable with Responses media, hosted tools, persistent reasoning or compaction')

@@ -1959,7 +1959,7 @@ default when the object is absent.
 | `service_tier` | `auto`, `default`, `flex`, `priority`, `fast`, or `ultrafast`. GPT-6.3 Astra rejects the Ultrafast setting. Provider access and model availability still apply. |
 | `verbosity`, `json_schema` | Verbosity `low` / `medium` / `high`. `json_schema: { name, schema }` selects OpenAI strict structured output, requires a single candidate, and cannot be combined with `output_checks`. The top level must be an object with `additionalProperties: false`; OpenAI's supported subset applies. |
 | `cache_ttl`, `compact_threshold` | Cache retention `30m` / `12h` and optional provider compaction threshold from 1,000 to 900,000 tokens. The engine estimates and trims context as usual. |
-| `hosted_tools`, `max_hosted_tool_calls` | Distinct `web_search`, `file_search` with `vector_store_ids`, `image_generation`, or `code_interpreter`. The separate hosted run budget of 1–64 is mandatory if any are declared. File search requires the caller's OpenAI API key in the request. |
+| `hosted_tools`, `max_hosted_tool_calls` | Distinct `web_search`, `file_search` with `vector_store_ids`, `image_generation`, or `code_interpreter`. Hosted tools require a single candidate and a separate run budget of 1–64. File search requires the caller's OpenAI API key in the request. |
 
 GPT-6.3 Astra Responses profiles use 1,050,000 context tokens, with 922,000 maximum input
 and 128,000 maximum output per attempt. The minimum explicit `limits.max_tokens` is 16 for

@@ -215,14 +215,17 @@ export class OpenAIResponses {
     while (response.status === 'queued' || response.status === 'in_progress') {
       await sleep(delay, undefined, { signal })
       delay = Math.min(delay * 2, 5000)
+      let polled: Response
       try {
-        const next = await this.json(await this.request(`/${id}`, 'GET', signal))
-        if (next.id !== id) throw new Error('Unexpected OpenAI background response ID')
-        response = next
+        polled = await this.request(`/${id}`, 'GET', signal)
       } catch (error) {
         if (signal.aborted || (APICallError.isInstance(error) && error.statusCode != null &&
             error.statusCode < 500 && error.statusCode !== 429)) throw error
+        continue
       }
+      const next = await this.json(polled)
+      if (next.id !== id) throw new Error('Unexpected OpenAI background response ID')
+      response = next
     }
     return response
   }
@@ -384,7 +387,6 @@ export class OpenAIResponses {
       outcome.failure = { kind: 'unknown', code: 'provider_error', retriable: false, message: t.openaiIncomplete }
     } else if (outcome.toolCalls.length) {
       outcome.finishReason = 'tool-calls'
-      for (const call of outcome.toolCalls) params.onToolCall(call)
     } else {
       outcome.finishReason = 'stop'
       if (this.validateStructured && terminalText.trim()) {
@@ -508,9 +510,14 @@ export class OpenAIResponses {
         outcome.openaiReplay = this.seal({ prefix: digest(input), visible: digest(visibleItems(outcome.parts)), items })
         if (this.persistent && acceptedId && outcome.openaiReplay) {
           this.previous = { id: acceptedId, count: input.length + items.length, digest: digest([...input, ...items]) }
-        } else if (this.persistent && outcome.toolCalls.length > 0) {
-          outcome.failure = { kind: 'unknown', code: 'provider_error', retriable: false, message: t.openaiPrefix }
         }
+      }
+      if (!outcome.failure && this.persistent && outcome.toolCalls.length > 0 &&
+          (!acceptedId || this.previous?.id !== acceptedId)) {
+        outcome.failure = { kind: 'unknown', code: 'provider_error', retriable: false, message: t.openaiPrefix }
+      }
+      if (!outcome.failure && !signal.aborted) {
+        for (const call of outcome.toolCalls) params.onToolCall(call)
       }
     } catch (error) {
       if (signal.aborted) {
