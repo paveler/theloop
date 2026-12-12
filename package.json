@@ -1,6 +1,6 @@
 {
   "name": "theloop",
-  "version": "2.0.0",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "description": "The agent loop as a stateless HTTP service. See SPEC.md.",

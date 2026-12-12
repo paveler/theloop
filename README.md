@@ -145,7 +145,7 @@ npm run dev               # reads .env; http://localhost:8080
 **Docker, without cloning** — images are published on every release:
 
 ```bash
-docker run -p 8080:8080 -e ENGINE_TOKEN=change-me -e ANTHROPIC_API_KEY=sk-ant-… ghcr.io/paveler/theloop:2
+docker run -p 8080:8080 -e ENGINE_TOKEN=change-me -e ANTHROPIC_API_KEY=sk-ant-… ghcr.io/paveler/theloop:1
 ```
 
 Or build your own: `docker build -t theloop . && docker run -p 8080:8080 --env-file .env theloop`.

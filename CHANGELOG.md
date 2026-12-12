@@ -4,7 +4,7 @@ All notable changes to theloop. The contract is versioned separately (`contract_
 [SPEC.md](SPEC.md)); every change below is additive to it. Releases follow semver: no breaking
 changes within 1.x.
 
-## v2.0.0 — 2026-12-12
+## v1.7.0 — 2026-12-12
 
 **The OpenAI Responses release.** GPT-6.3 Astra can work toward one goal across HTTP tool
 calls in persistent mode, analyze audio and video from OpenAI Files, and use the larger
