@@ -16,7 +16,7 @@ import {
 } from 'ai'
 import type { ModelMessage } from '@ai-sdk/provider-utils'
 import type { LanguageModelUsage } from 'ai'
-import type { AssistantPart, RunResult, UsageCall } from '../contracts.js'
+import type { AssistantPart, NativeProviderOutput, NativeProviderUsage, RunResult, UsageCall } from '../contracts.js'
 import type { OpenAIResponses } from '../providers/openai-responses.js'
 import type { ErrorCode } from '../errors.js'
 import { texts, type Texts } from '../i18n.js'
@@ -73,10 +73,25 @@ export interface StepOutcome {
   openaiReplay?: string
   openaiResult?: RunResult['openai']
   openaiUsage?: UsageCall['openai']
+  providerReplay?: string
+  providerOutput?: NativeProviderOutput
+  providerUsage?: NativeProviderUsage
+  /** Terminal provider counters can be exact even when the run itself fails. */
+  authoritativeUsage?: true
+  providerPause?: true
+  hostedBudgetExhausted?: true
+  providerContinuationOnly?: true
+}
+
+export interface NativeStep {
+  step(params: StreamStepParams, outcome: StepOutcome, started: number): Promise<StepOutcome>
+  close?(): Promise<void>
 }
 
 export interface StreamStepParams {
-  model: LanguageModel
+  model?: LanguageModel
+  native?: NativeStep
+  lastStep?: boolean
   responses?: OpenAIResponses
   openaiDisableHosted?: boolean
   provider: string
@@ -129,8 +144,10 @@ export async function streamStep(params: StreamStepParams): Promise<StepOutcome>
   }
 
   if (params.responses) return params.responses.step(params, outcome, started)
+  if (params.native) return params.native.step(params, outcome, started)
 
   try {
+    if (!params.model) throw new Error('Missing provider model')
     const result = streamText({
       model: params.model,
       messages: params.messages,

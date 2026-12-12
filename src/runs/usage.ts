@@ -55,6 +55,7 @@ export interface AttemptRecord {
   durationMs: number
   providerRequestId: string | null
   openai?: UsageCall['openai']
+  providerUsage?: UsageCall['provider_usage']
   estimated: boolean
   /**
    * How much output to reserve in the budget regardless of what was actually seen
@@ -86,6 +87,7 @@ export class UsageTracker {
       model: record.model,
       ...record.tokens,
       ...(record.openai ? { openai: record.openai } : {}),
+      ...(record.providerUsage ? { provider_usage: record.providerUsage } : {}),
       finish_reason: record.finishReason,
       duration_ms: record.durationMs,
       provider_request_id: record.providerRequestId,

@@ -313,6 +313,7 @@ maximum size of any incoming request body is `MAX_REQUEST_BYTES` (env, default 1
 | `llm.gigachat_scope` | no | `gigachat` only: `GIGACHAT_API_PERS \| GIGACHAT_API_B2B \| GIGACHAT_API_CORP`. Empty → env `GIGACHAT_SCOPE`. The scope must match the key, otherwise the provider's OAuth refuses (§9.1). Ignored for other providers. |
 | `llm.context_window_tokens` | no | Model window for context trimming (§5.1). Absent → built-in model profile; no profile → `MAX_CONTEXT_FALLBACK` (env, 128k). |
 | `llm.capabilities` | no | `{ parallel_tools?, usage_in_stream? }` for `openai-compatible`; conservative defaults (§9.2). |
+| `llm.gemini_interactions`, `llm.anthropic_messages` | no | Named provider options (§9.8). |
 | `llm.openai_responses` | no | Opt in to the OpenAI Responses adapter (§9.7). |
 | `llm.params` | no | `temperature`, `top_p`, `stop`, `seed`, `thinking`, `cache` (§9.3). Unknown params → warning, dropped. |
 | `llm.pricing` | no | If present, the engine returns `usage.cost` and can enforce `limits.max_cost` (§8.3). |
@@ -1675,6 +1676,7 @@ some tiers; the default `PROVIDER_MAX_CONCURRENCY_GLM` is 4 (§11.6).
 
 | Provider | tools | parallel tools | usage in stream | cache tokens | reasoning |
 |---|---|---|---|---|---|
+| Gemini Interactions | full | yes | yes (terminal usage) | read | signed thought steps |
 | Anthropic | full | yes | yes | read / write | thinking (signed) |
 | OpenAI | full | yes | yes (`include_usage`) | read | reasoning (o-series) |
 | DeepSeek | full | yes | yes | read | reasoning (R-series) |
@@ -2012,6 +2014,79 @@ Separate provider charges such as native tool calls are outside this token estim
 The engine rejects `max_cost` with media, paid hosted tools, persistent reasoning or
 provider compaction.
 
+### 9.8 Gemini Interactions and Claude Messages extensions
+
+These additions use the existing v1 request, callback, inbox, session lock, and result.
+Provider steps continue to pass through §8, §10 and §11. An HTTP function call still runs
+only after a complete provider checkpoint and the existing all-or-nothing tool batch check.
+
+| Request field | Behavior |
+|---|---|
+| `llm.provider: "gemini"` | Selects Google AI Studio Interactions. Uses `llm.api_key` or `GEMINI_API_KEY` / `GEMINI_API_KEY_FILE`. The operator can set `GEMINI_BASE_URL` or `GEMINI_PROXY_URL` under §11.4. The adapter uses `/v1beta/interactions` with `Api-Revision: 2026-05-20` on Google's origin. |
+| `llm.gemini_interactions.state` | `"client"` (default) submits full ordered history with `store: false`. `"provider"` opts into `store: true` and authenticated `previous_interaction_id` continuation. Requests resend system, tools, format and generation controls. |
+| `llm.gemini_interactions.background` | `true` uses provider state and polls the accepted interaction by ID. An explicit `state: "client"` conflicts. Write tools are unavailable in this mode. |
+| `llm.gemini_interactions.thinking_level`, `thinking_summary` | Fixed level on the selected model, or provider default. The release profiles for Gemini 4 Carbon, Argon and 3.8 Flash accept `low`, `medium`, `high`. Gemini 4 Neon and Hydrogen add `xhigh`. `thinking_summary: true` requests summaries, with SSE gated by `expose_reasoning`. Gemini uses these options in place of `llm.params.thinking` and does not accept `seed`. |
+| `llm.anthropic_messages.thread` | `true` opts into Claude Message Threads with the pinned beta header. Continue only after `message_stop`, with authenticated history and fixed fields. Each continue omits the original system and tools and sends only the appended messages. Only an explicit pre-processing `thread_not_found` allows one fresh create for that step. |
+| `llm.anthropic_messages.task_budget_tokens` | An advisory turn budget from 20,000 to 1,000,000 tokens on supported Claude models. Preserve it across local read-tool continuations and let Claude count newly seen content. A rebased prompt may omit the advisory budget when the remainder is unavailable. Separate from engine token and cost limits. Excludes threads, hosted tools, output checks and write tools. |
+| `llm.{gemini_interactions,anthropic_messages}.json_schema` | Optional native JSON schema `{ name, schema }`. Local validation is required for `provider_output.structured_output: true`. Excludes hosted tools and output checks. A processed refusal or invalid final structure retains applicable usage. |
+| `llm.{gemini_interactions,anthropic_messages}.hosted_tools` | A distinct list of named native tools and a separate required `max_hosted_steps` from 1 to 8. Gemini accepts `google_search` and `code_execution`. Claude accepts `web_search`, `web_fetch`, and `code_execution`. Claude uses the basic `web_search_20250305` and `web_fetch_20250910`, plus `code_execution_20260120`. |
+| `llm.anthropic_messages.max_search_uses`, `max_fetch_uses` | Optional Claude limits from 1 to 64 for the corresponding hosted tool, with a default of 8. Each Claude turn maintains the same grant across a pause. |
+
+The opt-in Claude profiles are Opus 5.5, 5, 4.8 and 4.7, Sonnet 5.5, Haiku 5.5, Fable 5,
+5.1 and 5.2, and Mythos 5, 5.1 and 5.2. Other Claude models retain the existing Messages
+path. Advanced Gemini options use the exact model profiles above. Gemini uses native JSON schemas and rejects `output_checks` in this release. Unknown Gemini model IDs
+can use baseline foreground text and functions subject to provider validation.
+Provider-state modes, native structured output, task budgets, media and hosted tools require
+one candidate. Native hosted tools are suppressed on text-only, repair and last-step calls.
+They can make several calls on one step, use provider networking, and cannot be combined
+with `llm.pricing`, `max_cost` or output checks. Claude also excludes mixed hosted and HTTP
+tools, skills, and Message Threads.
+
+JSON media parts for Gemini use
+`{ "type": "audio" | "video", "source": { "provider": "gemini", "file_id": "…" } }`.
+The caller uploads the files to Google and supplies its project key. The engine verifies the
+Files resource, state, URI and media type through the configured provider origin. It sends a
+provider URI to Gemini. It does not retrieve the media bytes. Media is accepted on initial
+history only. It conservatively reserves 1,048,576 input tokens per attempt and needs an
+explicit total-token budget that covers this and output. The per-run cap for Gemini file
+input is 2,000,000 total tokens. The default total budget stays 200,000. Media cannot be
+combined with `max_cost`.
+
+On Gemini revision 2026-05-20, only `requires_action` at a confirmed completion event or a
+complete polling snapshot may yield a client function batch. A background checkpoint must
+include reconcilable usage. The engine reconstructs the ordered stream steps, including
+signature-only thoughts, before dispatch. It postpones inbox input for the immediate
+continuation, which sends the function results first. Claude likewise postpones the inbox
+when resuming a provider `pause_turn` with the original content and tools. Each pause
+consumes one engine step and one provider attempt. A pause without remaining hosted steps
+ends `stopped_limit / max_hosted_steps`. An interrupted pause is returned as partial.
+Structured replay, exact usage, and cancellation remain independent of text emission.
+
+A single Gemini background candidate can request up to 86,400,000 ms total run time, with
+`wait: false` and a callback above 600,000 ms. The provider may terminate earlier. Polling
+and cancellation are not new model attempts. A lost create receipt after possible
+acceptance stops with an unknown attempt, without retry or fallback. A known job is polled
+by the same ID and cancelled on abandonment through bounded egress. Background text
+is emitted at a confirmed checkpoint. Foreground responses stream as usual.
+
+A complete assistant message can include a bounded, authenticated `provider_replay` envelope
+for the exact provider, origin, credential, model and history prefix. The harness stores
+the full canonical history plus this optional field. A changed or unverifiable transcript
+cannot authorize a same-turn continuation requiring signed state. A Claude thread retains
+its short-lived server state as an optimization and has the canonical history available
+for expiry or rebasing. Current OpenAI wire fields remain provider-specific.
+
+The authenticated result may carry `provider_output` with provider, sources, structured
+output success and Google Search suggestion snippets. The client must display Google
+attribution according to the provider requirements and isolate provider HTML from its own
+origin. Default SSE and run-token projections exclude these artifacts and replay fields.
+`usage.calls[].provider_usage` contains separately reported native tool counters, Gemini
+tool prompt and thought tokens when provided, and hosted-step flags. Gemini thought tokens
+are included in common output totals. An accepted response with incomplete usage is metered
+conservatively. The existing §8 breakdown remains the common token ledger.
+
+Design and provider references are in [RFC 0005](docs/rfcs/0005-gemini-and-claude.md).
+
 ## 10. Limits and timeouts
 
 | `limits.` | Default | Server ceiling | When exceeded |
@@ -2022,9 +2097,9 @@ provider compaction.
 | `max_repeated_calls` | 1 | 3 | repeats forgiven before `tool_choice: none` (§6.7); `0` — the first repeat disables tools |
 | `max_presentations` | — (no limit) | — | presenting tools hidden and refused, presenting fences cut (§6.9) |
 | `final_answer` (bool) | `true` | — | `false` — the pre-1.2 behavior: `max_steps` / `max_tool_calls` end the run at once, without an answer, and an empty answer is not re-asked (§10.1 rule 8) |
-| `max_total_tokens` (the **full** prompt input including cache read / write, + output; all attempts) | 200 000 | 1 000 000 | `stopped_limit / max_total_tokens` — an estimated budget, checked before every attempt (§10.2) |
+| `max_total_tokens` (the **full** prompt input including cache read / write, + output; all attempts) | 200 000 | 1 000 000 (2 000 000 for Gemini media, §9.8) | `stopped_limit / max_total_tokens` — an estimated budget, checked before every attempt (§10.2) |
 | `max_cost` (needs `pricing`) | — | — | `stopped_limit / max_cost` — an estimated budget, checked before every attempt (§10.2) |
-| `timeout_ms` (run; waiting for a provider slot §11.6 is included) | 120 000 | 600 000 (86 400 000 for a single background Responses candidate, §9.7) | `failed / run_timeout`, partial kept; ran out in the provider queue — `failed / provider_queue_timeout` |
+| `timeout_ms` (run; waiting for a provider slot §11.6 is included) | 120 000 | 600 000 (86 400 000 for a single background Responses or Gemini candidate, §9.7–§9.8) | `failed / run_timeout`, partial kept; ran out in the provider queue — `failed / provider_queue_timeout` |
 | `tools[].timeout_ms` | 30 000 | 300 000 | tool error |
 | `tool_result_max_bytes` | 32 768 | 262 144 | truncation with a marker |
 
@@ -2472,6 +2547,7 @@ without `LOG_DIR` a restart or deploy means an empty journal.
 | `step_start` | debug | before a step: messages in the prompt, token estimate, `tools_disabled`, `tool_calls_used`, `final_answer_step: true` on the text-only final step (§10.1), `empty_answer_reask: true` on the re-ask after an empty answer (§10.1 rule 8), `presentations_used` with `max_presentations`, `tools_visible` without hidden presenting tools | `engine_note` on the final step and the re-ask |
 | `context_trimmed` | warn | context trimmed (§5.1): messages before / after, estimate, window | — |
 | `thinking_blocks_dropped` | info | the provider dropped stale thinking blocks after an engine-made prefix edit (§9.3): `step`, `dropped`, `reasons` | — |
+| `provider_turn_paused` | info | Claude paused in a hosted-tool turn and needs a continuation (§9.8) | — |
 | `provider_attempt` | info | every provider attempt (§8): status, `finish_reason`, tokens, `provider_request_id` | — |
 | `llm_fallback` | warn | the run moved to the next `llm` entry (§9.5): `step`, `from`, `to` (`{ index, provider, model }`), `code`, `provider_status` | — |
 | `provider_failure` | warn | an attempt failed: `kind`, `code`, `message`, `provider_status`, `retry_in_ms`, `retry_after_ms` (the provider's `Retry-After`), `retry_skipped` — `retries_exhausted \| run_deadline \| llm_fallback`; for 429 — `rate_limit_retry` (429 retries so far) | `provider_body`, `partial_text` |

@@ -15,7 +15,7 @@ export interface ProviderCapabilities {
 }
 
 export interface ProviderEntry {
-  kind: 'anthropic' | 'openai-compatible'
+  kind: 'anthropic' | 'openai-compatible' | 'gemini'
   /** Built-in base_url; null for openai-compatible, which takes it from the request. */
   baseUrl: string | null
   /** Key name in Config.providerKeys; null means env keys do not apply. */
@@ -50,6 +50,15 @@ export const PROVIDERS: Record<ProviderId, ProviderEntry> = {
     envKey: 'anthropic',
     capabilities: { parallel_tools: true, usage_in_stream: true },
     maxTokensCap: 32_000,
+    includeUsage: false,
+    honorsToolChoiceNone: true,
+  },
+  gemini: {
+    kind: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    envKey: 'gemini',
+    capabilities: { parallel_tools: true, usage_in_stream: true },
+    maxTokensCap: 65_536,
     includeUsage: false,
     honorsToolChoiceNone: true,
   },

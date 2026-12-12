@@ -4,6 +4,20 @@ All notable changes to theloop. The contract is versioned separately (`contract_
 [SPEC.md](SPEC.md)); every change below is additive to it. Releases follow semver: no breaking
 changes within 1.x.
 
+## v1.8.0 — 2026-12-12
+
+**Gemini Interactions and Claude Messages extensions.** The contract remains version `"1"`.
+
+- Add native Gemini with streamed text and functions, signed thought replay, provider
+  background execution, cancellation, and Google Files audio and video.
+- Add optional Claude Message Threads and advisory task budgets across tool calls.
+- Add native JSON output validation and separately limited hosted tools for both providers.
+  Results can carry citations and usage can carry the provider's tool counters.
+- Keep HTTP tool execution with theloop and managed agent sessions with the harness.
+
+See [SPEC §9.8](SPEC.md#98-gemini-interactions-and-claude-messages-extensions) and
+[RFC 0005](docs/rfcs/0005-gemini-and-claude.md).
+
 ## v1.7.0 — 2026-12-12
 
 **The OpenAI Responses release.** GPT-6.3 Astra can work toward one goal across HTTP tool

@@ -334,6 +334,19 @@ Responses also supports strict JSON output, Fast mode on Astra, cache retention,
 compaction, and budgeted web search, file search, image generation, and Code Interpreter.
 See [SPEC §9.7](SPEC.md#97-openai-responses) for the options and limits.
 
+## Gemini Interactions and Claude Messages
+
+Use `provider: "gemini"` for Google AI Studio Interactions. Start with `GEMINI_API_KEY`
+or supply a key for the request. Set `gemini_interactions.background: true` for provider-side
+background execution. To analyze audio or video, send a Google Files ID and its project key
+using the tagged media input in [SPEC §9.8](SPEC.md#98-gemini-interactions-and-claude-messages-extensions).
+
+On supported Claude models, `anthropic_messages.thread: true` enables short-lived
+provider-held context. `anthropic_messages.task_budget_tokens` gives Claude an advisory
+budget for a full turn across tool calls. Both adapters provide opt-in structured output
+and native tools with separate execution limits. Persistent managed-agent sessions belong
+in harness-owned HTTP integrations.
+
 ## Development
 
 ```bash

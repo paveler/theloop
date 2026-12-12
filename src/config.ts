@@ -187,6 +187,7 @@ function maxConcurrency(env: Env): Record<ProviderId, number> {
 /** Proxy env per provider (SPEC §11.4); openai-compatible has no proxy, base_url comes from the request. */
 const PROXY_ENV: Partial<Record<ProviderId, string>> = {
   anthropic: 'ANTHROPIC_PROXY_URL',
+  gemini: 'GEMINI_PROXY_URL',
   openai: 'OPENAI_PROXY_URL',
   deepseek: 'DEEPSEEK_PROXY_URL',
   glm: 'GLM_PROXY_URL',
@@ -220,6 +221,7 @@ function providerProxies(env: Env): Partial<Record<ProviderId, string>> {
 /** Base URL env per named provider (SPEC §9.1); openai-compatible takes base_url from the request. */
 const BASE_URL_ENV: Partial<Record<ProviderId, string>> = {
   anthropic: 'ANTHROPIC_BASE_URL',
+  gemini: 'GEMINI_BASE_URL',
   openai: 'OPENAI_BASE_URL',
   deepseek: 'DEEPSEEK_BASE_URL',
   glm: 'GLM_BASE_URL',
@@ -536,6 +538,7 @@ export function createConfig(env: Env = process.env): Config {
 
     providerKeys: {
       anthropic: secret(env, 'ANTHROPIC_API_KEY'),
+      gemini: secret(env, 'GEMINI_API_KEY'),
       openai: secret(env, 'OPENAI_API_KEY'),
       deepseek: secret(env, 'DEEPSEEK_API_KEY'),
       glm: secret(env, 'GLM_API_KEY'),

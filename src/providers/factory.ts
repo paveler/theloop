@@ -15,6 +15,9 @@ import { log } from '../log.js'
 import { contextWindowFor, ENDPOINT_OWNER_PREFIX, providerEntry, type ProviderCapabilities } from './allowlist.js'
 import { GIGACHAT_OAUTH_URL, gigachatTransport, type GigachatTransport } from './gigachat.js'
 import { ASTRA, MEDIA_INPUT_RESERVE, OpenAIResponses } from './openai-responses.js'
+import { AnthropicMessages } from './anthropic-messages.js'
+import { GEMINI_CONTEXT, GeminiInteractions } from './gemini-interactions.js'
+import type { NativeStep } from '../runs/provider.js'
 import type { ThrottleKey } from './throttle.js'
 
 export interface ResolvedModel {
@@ -28,7 +31,8 @@ export interface ResolvedModel {
   reasoningOwner?: string
   /** false — stored reasoning is not sent back to the model (endpoint _REASONING_REPLAY=none). */
   replayReasoning?: boolean
-  model: LanguageModel
+  model?: LanguageModel
+  native?: NativeStep
   responses?: OpenAIResponses
   maxInputTokens?: number
   capabilities: ProviderCapabilities
@@ -198,7 +202,7 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
   const responsesOptions = llm.openai_responses
   const astra = !!responsesOptions && ASTRA.test(llm.model)
   const contextWindow =
-    llm.context_window_tokens ?? (astra ? 1_050_000 : contextWindowFor(llm.model, config.maxContextFallback))
+    llm.context_window_tokens ?? (astra ? 1_050_000 : llm.provider === 'gemini' ? GEMINI_CONTEXT : contextWindowFor(llm.model, config.maxContextFallback))
 
   const newClaude = llm.provider === 'anthropic' && isNewClaude(llm.model)
   const providerOptions: Record<string, Record<string, unknown>> = {}
@@ -248,7 +252,7 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
   }
 
   const providerFetch = egress.providerFetchFor(llm.provider)
-  let model: LanguageModel
+  let model: LanguageModel | undefined
   let gigachat: GigachatTransport | null = null
   if (entry.kind === 'anthropic') {
     model = createAnthropic({
@@ -256,7 +260,7 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
       baseURL: baseUrl ?? undefined,
       fetch: providerFetch,
     })(llm.model)
-  } else {
+  } else if (entry.kind === 'openai-compatible') {
     if (llm.provider === 'gigachat') {
       gigachat = gigachatTransport(apiKey, scope, providerFetch, config.gigachatOAuthUrl ?? GIGACHAT_OAUTH_URL)
     }
@@ -270,8 +274,15 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
     })(llm.model)
   }
 
+  const native = llm.provider === 'gemini'
+    ? new GeminiInteractions(llm.gemini_interactions ?? {}, llm.model, baseUrl!, apiKey, config.engineTokens[0]!, providerFetch)
+    : llm.provider === 'anthropic' && llm.anthropic_messages
+      ? new AnthropicMessages(llm.anthropic_messages, llm.model, baseUrl!, apiKey, config.engineTokens[0]!, providerFetch, llm.params.cache !== false)
+      : undefined
+
   return {
     providerId: llm.provider,
+    ...(native ? { native } : {}),
     model,
     capabilities,
     contextWindow,
@@ -283,7 +294,7 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
         responsesOptions, llm.model, baseUrl!, apiKey, config.engineTokens[0]!, providerFetch, thinking?.budget_tokens,
       ),
     } : {}),
-    supportsCacheControl: entry.kind === 'anthropic',
+    supportsCacheControl: entry.kind === 'anthropic' && !llm.anthropic_messages?.thread,
     honorsToolChoiceNone: entry.honorsToolChoiceNone,
     acceptsSampling: acceptsSampling && !astra,
     toolReferences: supportsToolReferences(llm.provider, llm.model),
