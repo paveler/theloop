@@ -118,7 +118,9 @@ function pointerSegments(path: string): string[] {
     .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'))
 }
 
-function compileSchema(fence: string, serialized: string): ValidateFunction {
+export function compileSchema(
+  name: string, serialized: string, errorCode = 'output_check_schema_invalid',
+): ValidateFunction {
   const key = createHash('sha256').update(serialized).digest('hex')
   const cached = compileCache.get(key)
   if (cached) {
@@ -136,10 +138,10 @@ function compileSchema(fence: string, serialized: string): ValidateFunction {
     validate = ajv.compile(JSON.parse(serialized) as object)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    throw new EngineError('bad_request', `output_check_schema_invalid: ${fence}: ${message.slice(0, 300)}`)
+    throw new EngineError('bad_request', `${errorCode}: ${name}: ${message.slice(0, 300)}`)
   }
   if ((validate as { $async?: boolean }).$async) {
-    throw new EngineError('bad_request', `output_check_schema_invalid: ${fence}: $async schemas are not supported`)
+    throw new EngineError('bad_request', `${errorCode}: ${name}: $async schemas are not supported`)
   }
 
   compileCache.set(key, validate)

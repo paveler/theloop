@@ -16,7 +16,8 @@ import {
 } from 'ai'
 import type { ModelMessage } from '@ai-sdk/provider-utils'
 import type { LanguageModelUsage } from 'ai'
-import type { AssistantPart } from '../contracts.js'
+import type { AssistantPart, RunResult, UsageCall } from '../contracts.js'
+import type { OpenAIResponses } from '../providers/openai-responses.js'
 import type { ErrorCode } from '../errors.js'
 import { texts, type Texts } from '../i18n.js'
 import { redactSecrets } from '../log.js'
@@ -67,10 +68,17 @@ export interface StepOutcome {
   sawContent: boolean
   aborted: boolean
   failure: ProviderFailure | null
+  noRetry?: boolean
+  noAttempt?: boolean
+  openaiReplay?: string
+  openaiResult?: RunResult['openai']
+  openaiUsage?: UsageCall['openai']
 }
 
 export interface StreamStepParams {
   model: LanguageModel
+  responses?: OpenAIResponses
+  openaiDisableHosted?: boolean
   provider: string
   messages: ModelMessage[]
   tools: ToolSet
@@ -119,6 +127,8 @@ export async function streamStep(params: StreamStepParams): Promise<StepOutcome>
     aborted: false,
     failure: null,
   }
+
+  if (params.responses) return params.responses.step(params, outcome, started)
 
   try {
     const result = streamText({

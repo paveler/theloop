@@ -14,6 +14,7 @@ import { sha256 } from '../ids.js'
 import { log } from '../log.js'
 import { contextWindowFor, ENDPOINT_OWNER_PREFIX, providerEntry, type ProviderCapabilities } from './allowlist.js'
 import { GIGACHAT_OAUTH_URL, gigachatTransport, type GigachatTransport } from './gigachat.js'
+import { ASTRA, MEDIA_INPUT_RESERVE, OpenAIResponses } from './openai-responses.js'
 import type { ThrottleKey } from './throttle.js'
 
 export interface ResolvedModel {
@@ -28,6 +29,8 @@ export interface ResolvedModel {
   /** false — stored reasoning is not sent back to the model (endpoint _REASONING_REPLAY=none). */
   replayReasoning?: boolean
   model: LanguageModel
+  responses?: OpenAIResponses
+  maxInputTokens?: number
   capabilities: ProviderCapabilities
   contextWindow: number
   maxTokensCap: number
@@ -148,6 +151,9 @@ export function ownerOf(resolved: Pick<ResolvedModel, 'providerId' | 'reasoningO
 }
 
 export function buildModel(llm: Llm, config: Config, egress: EgressClient): ResolvedModel {
+  if (llm.openai_responses && llm.provider !== 'openai') {
+    throw new EngineError('bad_request', 'llm.openai_responses requires provider openai')
+  }
   if (llm.provider === 'endpoint') return buildEndpointModel(llm, config, egress)
   if (llm.endpoint) throw new EngineError('bad_request', 'llm.endpoint is only for provider "endpoint"')
   const entry = providerEntry(llm.provider)
@@ -189,8 +195,10 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
     usage_in_stream: llm.capabilities?.usage_in_stream ?? entry.capabilities.usage_in_stream,
   }
 
+  const responsesOptions = llm.openai_responses
+  const astra = !!responsesOptions && ASTRA.test(llm.model)
   const contextWindow =
-    llm.context_window_tokens ?? contextWindowFor(llm.model, config.maxContextFallback)
+    llm.context_window_tokens ?? (astra ? 1_050_000 : contextWindowFor(llm.model, config.maxContextFallback))
 
   const newClaude = llm.provider === 'anthropic' && isNewClaude(llm.model)
   const providerOptions: Record<string, Record<string, unknown>> = {}
@@ -267,10 +275,17 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
     model,
     capabilities,
     contextWindow,
-    maxTokensCap: entry.maxTokensCap,
+    maxTokensCap: astra ? 128_000 : entry.maxTokensCap,
+    ...(astra ? { maxInputTokens: MEDIA_INPUT_RESERVE } : {}),
+    ...(responsesOptions ? {
+      reasoningOwner: 'openai-responses',
+      responses: new OpenAIResponses(
+        responsesOptions, llm.model, baseUrl!, apiKey, config.engineTokens[0]!, providerFetch, thinking?.budget_tokens,
+      ),
+    } : {}),
     supportsCacheControl: entry.kind === 'anthropic',
     honorsToolChoiceNone: entry.honorsToolChoiceNone,
-    acceptsSampling,
+    acceptsSampling: acceptsSampling && !astra,
     toolReferences: supportsToolReferences(llm.provider, llm.model),
     ...(bindsThinkingToPrefix(llm.provider, llm.model) ? { thinkingPrefixBinding: true } : {}),
     ...(entry.sessionHeader ? { sessionHeader: entry.sessionHeader } : {}),

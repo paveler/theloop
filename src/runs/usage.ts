@@ -54,6 +54,7 @@ export interface AttemptRecord {
   finishReason: string | null
   durationMs: number
   providerRequestId: string | null
+  openai?: UsageCall['openai']
   estimated: boolean
   /**
    * How much output to reserve in the budget regardless of what was actually seen
@@ -84,6 +85,7 @@ export class UsageTracker {
       ...(record.endpoint ? { endpoint: record.endpoint } : {}),
       model: record.model,
       ...record.tokens,
+      ...(record.openai ? { openai: record.openai } : {}),
       finish_reason: record.finishReason,
       duration_ms: record.durationMs,
       provider_request_id: record.providerRequestId,
@@ -131,7 +133,7 @@ export class UsageTracker {
       amount: this.sumCost((call) => call.output_tokens),
       currency: this.pricing.currency,
       pricing_version: this.pricing.version ?? null,
-      estimated: total.estimated,
+      estimated: total.estimated || this.attempts.some((call) => call.openai !== undefined),
     }
   }
 

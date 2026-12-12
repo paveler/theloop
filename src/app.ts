@@ -792,7 +792,7 @@ function authorizeRunAccess(
  */
 function resultFor(result: RunResult, auth: RunAuth): Record<string, unknown> {
   if (auth === 'engine') return result as unknown as Record<string, unknown>
-  const { messages: _messages, pending_messages: _pending, error, ...rest } = result
+  const { messages: _messages, pending_messages: _pending, openai: _openai, error, ...rest } = result
   return { ...rest, error: error ? publicError(error) : null }
 }
 

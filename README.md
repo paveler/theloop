@@ -145,7 +145,7 @@ npm run dev               # reads .env; http://localhost:8080
 **Docker, without cloning** — images are published on every release:
 
 ```bash
-docker run -p 8080:8080 -e ENGINE_TOKEN=change-me -e ANTHROPIC_API_KEY=sk-ant-… ghcr.io/paveler/theloop:1
+docker run -p 8080:8080 -e ENGINE_TOKEN=change-me -e ANTHROPIC_API_KEY=sk-ant-… ghcr.io/paveler/theloop:2
 ```
 
 Or build your own: `docker build -t theloop . && docker run -p 8080:8080 --env-file .env theloop`.
@@ -284,8 +284,7 @@ src/
   alerts.ts             error webhook (§12.3)
   runs/registry.ts      in-memory runs: status, SSE buffer, tokens, session lock, idempotency
   runs/inbox.ts         the run inbox: messages added to a running run (§4.11)
-  runs/runner.ts        the loop, step by step: one streamText per step → finish-step →
-                        limits → tools → next step
+  runs/runner.ts        the loop, step by step: provider response → limits → tools → next step
   runs/provider.ts      one provider attempt, error classification
   runs/messages.ts      StoredMessage ↔ ModelMessage, context estimate and trimming, dates
   runs/output-checks.ts the format gate for fenced blocks (§5.4)
@@ -300,10 +299,40 @@ src/
   egress/               the single outbound HTTP client: allowlist, private ranges, ports,
                         plain-http hosts, no redirects
   stream/sse.ts         SSE with replay, snapshot, gap, backpressure
+  providers/openai-responses.ts  Responses SSE, background jobs, and replay for OpenAI
   providers/            allowlist, model factory, GigaChat OAuth and translator, per-key queue
 ```
 
 </details>
+
+## OpenAI Responses and GPT-6.3 Astra
+
+Opt in per run with `llm.openai_responses`. Astra can analyze audio and video from OpenAI
+Files and use persistent reasoning to work across tool calls for up to 24 hours.
+
+```json
+{
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-6.3-astra",
+    "openai_responses": { "persistent": true }
+  },
+  "limits": { "timeout_ms": 86400000 },
+  "wait": false,
+  "callback": { "url": "https://example.net/run-results" }
+}
+```
+
+Add the usual `system`, `messages`, and `contract_version: "1"` fields. Long runs return
+their result by callback. Persistent and other background runs store the response at OpenAI
+and poll it. The engine holds each run in memory until completion or shutdown.
+
+For audio or video, put an OpenAI Files ID in a user content part such as
+`{ "type": "audio", "file_id": "file-example" }`, provide the matching project API key
+in `llm.api_key`, and raise `limits.max_total_tokens` to cover the conservative media reserve.
+Responses also supports strict JSON output, Fast mode on Astra, cache retention, provider
+compaction, and budgeted web search, file search, image generation, and Code Interpreter.
+See [SPEC §9.7](SPEC.md#97-openai-responses) for the options and limits.
 
 ## Development
 
