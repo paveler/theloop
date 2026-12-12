@@ -263,6 +263,7 @@ export interface ConvertOptions {
   provider: string
   /** false — reasoning is never sent back, even its own (endpoint _REASONING_REPLAY=none). */
   replayReasoning?: boolean
+  nativeReplay?: boolean
   resolveImage: ImageResolver
   /**
    * Dates go into user messages (SPEC §9.4), not into system: a changing line in system
@@ -391,7 +392,9 @@ export async function toModelMessages(
           content.push({
             type: 'text',
             text: '',
-            providerOptions: { openaiResponses: { media: part.type, fileId: part.file_id } },
+            providerOptions: 'source' in part
+              ? { nativeProvider: { media: part.type, fileId: part.source.file_id } }
+              : { openaiResponses: { media: part.type, fileId: part.file_id } },
           })
         } else {
           const image = await options.resolveImage(part.url)
@@ -437,11 +440,13 @@ export async function toModelMessages(
         }
       }
       const replay = options.provider === 'openai-responses' && !message.partial ? message.openai_replay : undefined
-      if (content.length === 0 && !replay) continue
+      const nativeReplay = options.nativeReplay && !message.partial ? message.provider_replay : undefined
+      if (content.length === 0 && !replay && !nativeReplay) continue
       out.push({
         role: 'assistant',
         content,
         ...(replay ? { providerOptions: { openaiResponses: { replay } } } : {}),
+        ...(nativeReplay ? { providerOptions: { nativeProvider: { replay: nativeReplay } } } : {}),
       } as AssistantModelMessage)
       continue
     }
@@ -498,7 +503,7 @@ function appendDate(
   if (mode.separate) {
     if (last && mode.markBefore) withCacheControl(last)
     content.push({ type: 'text', text: dateLine })
-  } else if (last?.type === 'text' && !last.providerOptions?.openaiResponses) {
+  } else if (last?.type === 'text' && !last.providerOptions?.openaiResponses && !last.providerOptions?.nativeProvider) {
     content[content.length - 1] = { ...last, text: `${last.text}\n\n${dateLine}` }
   } else {
     content.push({ type: 'text', text: dateLine })

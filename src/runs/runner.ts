@@ -52,6 +52,7 @@ import {
   statusClass,
 } from '../metrics.js'
 import { MEDIA_INPUT_RESERVE } from '../providers/openai-responses.js'
+import { GEMINI_CONTEXT } from '../providers/gemini-interactions.js'
 import { ownerOf, type ResolvedModel } from '../providers/factory.js'
 import type { LlmCandidate } from './validate.js'
 import {
@@ -175,6 +176,9 @@ class RunExecution {
   private contextBase: { call: UsageCall; messagesBefore: number } | null = null
   private steps = 0
   private toolCallsUsed = 0
+  private providerOutput: RunResult['provider_output']
+  private pendingProviderPause: AssistantMessage | null = null
+  private nativeToolContinuation = false
   private openaiResult: RunResult['openai']
   private openaiImageBytes = 0
   private cacheCreated = false
@@ -504,7 +508,9 @@ class RunExecution {
       this.steps = step
       this.record.steps = step
       // the step boundary is the only point where inbox messages enter the history (§4.11)
-      this.drainInbox(step)
+      const nativeContinuation = this.nativeToolContinuation || !!this.pendingProviderPause
+      if (!nativeContinuation) this.drainInbox(step)
+      this.nativeToolContinuation = false
 
       // §10.1: the last allowed step goes without tools, so a run on max_steps still ends with an answer
       if (limits.final_answer && !this.finalAnswer && limits.max_steps > 1 && step >= limits.max_steps) {
@@ -513,7 +519,7 @@ class RunExecution {
       const final = this.finalAnswer
       // a limit's final step wins: its note already asks for an answer, and its fallback ends the run
       const reask = !final && this.emptyReask
-      const note = final ? this.texts.finalAnswerNote(final) : reask ? this.texts.emptyAnswerNote : undefined
+      const note = nativeContinuation ? undefined : final ? this.texts.finalAnswerNote(final) : reask ? this.texts.emptyAnswerNote : undefined
 
       const outcome = await this.callProvider(() => this.buildPrompt(step, [], note), step, final || reask ? 'final' : 'main')
       if (typeof outcome === 'string') {
@@ -527,8 +533,24 @@ class RunExecution {
         return
       }
 
+      this.pendingProviderPause = null
+      this.nativeToolContinuation = outcome.providerContinuationOnly === true
       const partialByLength = outcome.finishReason === 'length'
-      const message = this.pushAssistant(outcome.parts, partialByLength)
+      const message = this.pushAssistant(outcome.parts, partialByLength, !!outcome.providerPause && !!outcome.providerReplay)
+      if (message && !partialByLength && outcome.providerReplay && this.plan.outputChecks.length === 0) {
+        message.provider_replay = outcome.providerReplay
+      }
+      if (outcome.providerOutput) {
+        const { provider, sources, search_suggestions, structured_output } = outcome.providerOutput
+        const prior = this.providerOutput?.provider === provider ? this.providerOutput : undefined
+        this.providerOutput = {
+          provider,
+          ...(sources || prior?.sources ? { sources: [...(prior?.sources ?? []), ...(sources ?? [])].slice(0, 100) } : {}),
+          ...(search_suggestions || prior?.search_suggestions
+            ? { search_suggestions: [...(prior?.search_suggestions ?? []), ...(search_suggestions ?? [])].slice(0, 4) } : {}),
+          ...(structured_output ? { structured_output } : {}),
+        }
+      }
       if (message && !partialByLength && outcome.openaiReplay && this.plan.outputChecks.length === 0) {
         message.openai_replay = outcome.openaiReplay
       }
@@ -549,6 +571,17 @@ class RunExecution {
         }
       }
       this.emitStepEvent(step, outcome)
+      if (outcome.providerPause && message) {
+        this.pendingProviderPause = message
+        log.info('provider_turn_paused', { run_id: this.record.runId, step, provider: this.resolved.providerId })
+        if (step + 1 >= limits.max_steps || outcome.hostedBudgetExhausted) {
+          const limit = outcome.hostedBudgetExhausted ? 'max_hosted_steps' : 'max_steps'
+          this.logLimit(limit, { step, max_steps: limits.max_steps })
+          this.finish('stopped_limit', limit)
+          return
+        }
+        continue
+      }
       if (outcome.toolCalls.length > 0 && message) this.dropInterimBlocks(step, message)
 
       if (outcome.toolCalls.length === 0) {
@@ -725,6 +758,7 @@ class RunExecution {
     const converted = await toModelMessages(trim.messages, {
       provider: ownerOf(this.resolved),
       replayReasoning: this.resolved.replayReasoning,
+      nativeReplay: !!this.resolved.native,
       resolveImage: this.resolveImage,
       dates: { timezone: this.timezone, anchor, now: this.dateLine },
       cacheBreakpoints: this.cacheEnabled,
@@ -798,13 +832,15 @@ class RunExecution {
         cacheRead: this.cacheCreated ? cacheable : 0,
         output: this.maxTokens,
       }
-      const hasMedia = this.resolved.responses && prompt.messages.some((message) => message.role === 'user' &&
+      const mediaReserve = this.resolved.responses ? MEDIA_INPUT_RESERVE
+        : this.resolved.providerId === 'gemini' ? GEMINI_CONTEXT : 0
+      const hasMedia = mediaReserve > 0 && prompt.messages.some((message) => message.role === 'user' &&
         Array.isArray(message.content) && message.content.some((part) =>
-          part.type === 'text' && part.providerOptions?.openaiResponses?.media))
+          part.type === 'text' && (part.providerOptions?.openaiResponses?.media || part.providerOptions?.nativeProvider?.media)))
       const accountedHistory = hasMedia
-        ? Math.max(prompt.historyTokens, MEDIA_INPUT_RESERVE - this.systemTokens - this.toolTokens)
+        ? Math.max(prompt.historyTokens, mediaReserve - this.systemTokens - this.toolTokens)
         : prompt.historyTokens
-      if (hasMedia) estimate.input = Math.max(estimate.input, MEDIA_INPUT_RESERVE)
+      if (hasMedia) estimate.input = Math.max(estimate.input, mediaReserve)
       if (this.resolved.responses && this.llm.pricing &&
           this.llm.pricing.cache_write > this.llm.pricing.input) {
         estimate.cacheWrite = estimate.input
@@ -874,6 +910,7 @@ class RunExecution {
         outcome = await streamStep({
           texts: this.texts,
           model: this.resolved.model,
+          ...(this.resolved.native ? { native: this.resolved.native, lastStep: step >= plan.limits.max_steps } : {}),
           ...(this.resolved.responses ? {
             responses: this.resolved.responses,
             openaiDisableHosted: step >= plan.limits.max_steps,
@@ -926,7 +963,7 @@ class RunExecution {
       }
 
       if (outcome.aborted) {
-        this.recordAttempt(outcome, outcome.openaiUsage && outcome.usage ? 'ok' : 'unknown', accountedHistory, attempt)
+        this.recordAttempt(outcome, (outcome.authoritativeUsage || (outcome.openaiUsage && outcome.usage)) ? 'ok' : 'unknown', accountedHistory, attempt)
         if (repair) return 'aborted'
         this.pushAssistant(outcome.parts, true)
         this.finishAborted()
@@ -940,7 +977,7 @@ class RunExecution {
       }
 
       if (!outcome.noAttempt) {
-        this.recordAttempt(outcome, outcome.openaiUsage && outcome.usage ? 'ok' : outcome.failure.kind, accountedHistory, attempt)
+        this.recordAttempt(outcome, (outcome.authoritativeUsage || (outcome.openaiUsage && outcome.usage)) ? 'ok' : outcome.failure.kind, accountedHistory, attempt)
       }
       const rateLimited = outcome.failure.code === 'provider_rate_limited'
       // any failure before content moves to the next entry instead of retrying this one (SPEC §9.5)
@@ -1153,6 +1190,7 @@ class RunExecution {
         durationMs: outcome.durationMs,
         providerRequestId: outcome.providerRequestId,
         openai: outcome.openaiUsage,
+        providerUsage: outcome.providerUsage,
         estimated: false,
       })
       logAttempt()
@@ -1162,7 +1200,8 @@ class RunExecution {
     const reported = normalizeUsage(outcome.usage)
     const hasReported = outcome.usage?.inputTokens != null || outcome.usage?.outputTokens != null
 
-    if (kind === 'ok' && hasReported && this.resolved.capabilities.usage_in_stream) {
+    if (kind === 'ok' && hasReported && (outcome.authoritativeUsage ||
+        (!this.resolved.native && this.resolved.capabilities.usage_in_stream))) {
       if (reported.cache_read_tokens > 0 || reported.cache_write_tokens > 0) this.cacheCreated = true
       const call = this.usage.record({
         status: 'ok',
@@ -1175,6 +1214,7 @@ class RunExecution {
         durationMs: outcome.durationMs,
         providerRequestId: outcome.providerRequestId,
         openai: outcome.openaiUsage,
+        providerUsage: outcome.providerUsage,
         estimated: false,
       })
       this.noteContextCall(call)
@@ -1205,6 +1245,7 @@ class RunExecution {
       durationMs: outcome.durationMs,
       providerRequestId: outcome.providerRequestId,
       openai: outcome.openaiUsage,
+      providerUsage: outcome.providerUsage,
       estimated: true,
       // a cut-off attempt holds the full max_tokens in the budget (SPEC §10.2.3)
       ...(kind === 'unknown' ? { reservedOutput: this.maxTokens } : {}),
@@ -1474,6 +1515,19 @@ class RunExecution {
       const effect = result.builtin ? 'read' : (def?.effect ?? 'read')
       const builtin = result.builtin ? { builtin: true as const } : {}
 
+      if (result.outcome.kind === 'deferred' &&
+          (this.llm.anthropic_messages?.task_budget_tokens || this.llm.gemini_interactions?.background)) {
+        const message = this.texts.nativeDeferredUnsupported
+        this.pushToolMessage({ call_id: result.call.callId, tool: result.call.tool, error: message, is_error: true, ...builtin })
+        this.toolSummaries.push({
+          call_id: result.call.callId, tool: result.call.tool, effect, status: 'protocol_error',
+          duration_ms: result.durationMs, truncated: false, operation_id: null, ...builtin,
+        })
+        this.record.sse.emit('tool_result', {
+          call_id: result.call.callId, ok: false, truncated: false, status: 'protocol_error',
+        })
+        continue
+      }
       if (result.outcome.kind === 'deferred') {
         deferred = true
         this.attachOperationId(result.call.callId, result.outcome.operationId)
@@ -1974,8 +2028,8 @@ class RunExecution {
     return true
   }
 
-  private pushAssistant(parts: AssistantPart[], partial: boolean): AssistantMessage | null {
-    if (parts.length === 0) return null
+  private pushAssistant(parts: AssistantPart[], partial: boolean, preserveEmpty = false): AssistantMessage | null {
+    if (parts.length === 0 && !preserveEmpty) return null
     const message: AssistantMessage = {
       role: 'assistant',
       content: parts,
@@ -2157,6 +2211,11 @@ class RunExecution {
       ...openaiArtifacts,
       ...(structured_output && status === 'completed' && !this.fallbackAnswer ? { structured_output } : {}),
     }
+    if (this.pendingProviderPause) {
+      this.pendingProviderPause.partial = true
+      delete this.pendingProviderPause.provider_replay
+    }
+    const { structured_output: nativeStructured, ...nativeOutput } = this.providerOutput ?? { provider: undefined }
     const result: RunResult = {
       contract_version: CONTRACT_VERSION,
       run_id: record.runId,
@@ -2185,6 +2244,10 @@ class RunExecution {
       ...(plan.limits.max_presentations != null ? { presentations: this.presentations } : {}),
       ...(plan.request.llm_is_array ? { llm_used: this.llmRef(), llm_fallbacks: this.llmFallbacks } : {}),
       ...(inboxUsed ? { pending_messages: pending } : {}),
+      ...(nativeOutput.provider ? { provider_output: {
+        ...nativeOutput, provider: nativeOutput.provider,
+        ...(nativeStructured && status === 'completed' && !this.fallbackAnswer ? { structured_output: true as const } : {}),
+      } } : {}),
       ...(Object.keys(openai).length ? { openai } : {}),
       error: error ?? null,
     }
@@ -2275,7 +2338,10 @@ class RunExecution {
     // every entry the run reached may hold provider-side resources (SPEC §9.5)
     const releases = this.plan.candidates
       .slice(0, this.llmIndex + 1)
-      .flatMap((c) => (c.resolved.release ? [c.resolved.release(this.record.runId)] : []))
+      .flatMap(({ resolved }) => [
+        ...(resolved.release ? [resolved.release(this.record.runId)] : []),
+        ...(resolved.native?.close ? [resolved.native.close()] : []),
+      ])
     this.record.releasePromise =
       releases.length === 0 ? null : releases.length === 1 ? releases[0]! : Promise.all(releases).then(() => undefined)
   }

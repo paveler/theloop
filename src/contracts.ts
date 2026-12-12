@@ -30,10 +30,17 @@ export const OpenAIFilePartSchema = z.object({
   file_id: z.string().regex(/^file-[A-Za-z0-9_-]{1,120}$/),
 })
 
-export const ContentPartSchema = z.discriminatedUnion('type', [
-  TextPartSchema,
-  ImagePartSchema,
-  EventPartSchema,
+const GeminiFilePartSchema = z.object({
+  type: z.enum(['audio', 'video']),
+  source: z.strictObject({
+    provider: z.literal('gemini'),
+    file_id: z.string().regex(/^[A-Za-z0-9_-]{1,120}$/),
+  }),
+})
+
+export const ContentPartSchema = z.union([
+  z.discriminatedUnion('type', [TextPartSchema, ImagePartSchema, EventPartSchema]),
+  GeminiFilePartSchema,
   OpenAIFilePartSchema,
 ])
 
@@ -80,6 +87,7 @@ export const AssistantMessageSchema = z.object({
   content: z.array(AssistantPartSchema),
   partial: z.literal(true).optional(),
   openai_replay: z.string().max(262_144).optional(),
+  provider_replay: z.string().max(262_144).optional(),
   ...MessageEnvelope,
 })
 
@@ -183,6 +191,7 @@ export type FinalAnswerLimit = 'max_steps' | 'max_tool_calls'
 
 export const PROVIDER_IDS = [
   'anthropic',
+  'gemini',
   'openai',
   'deepseek',
   'glm',
@@ -259,6 +268,34 @@ export const OpenAIResponsesSchema = z.strictObject({
 
 export type OpenAIResponsesOptions = z.infer<typeof OpenAIResponsesSchema>
 
+const NativeJsonSchema = z.strictObject({
+  name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  schema: z.record(z.string(), z.unknown()),
+})
+
+const GeminiInteractionsSchema = z.strictObject({
+  background: z.boolean().optional(),
+  state: z.enum(['client', 'provider']).optional(),
+  thinking_level: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+  thinking_summary: z.boolean().optional(),
+  json_schema: NativeJsonSchema.optional(),
+  hosted_tools: z.array(z.enum(['google_search', 'code_execution'])).max(2).optional(),
+  max_hosted_steps: z.number().int().min(1).max(8).optional(),
+})
+
+const AnthropicMessagesSchema = z.strictObject({
+  thread: z.boolean().optional(),
+  task_budget_tokens: z.number().int().min(20_000).max(LIMIT_CAPS.max_total_tokens).optional(),
+  json_schema: NativeJsonSchema.optional(),
+  hosted_tools: z.array(z.enum(['web_search', 'web_fetch', 'code_execution'])).max(3).optional(),
+  max_hosted_steps: z.number().int().min(1).max(8).optional(),
+  max_search_uses: z.number().int().min(1).max(64).optional(),
+  max_fetch_uses: z.number().int().min(1).max(64).optional(),
+})
+
+export type GeminiInteractionsOptions = z.infer<typeof GeminiInteractionsSchema>
+export type AnthropicMessagesOptions = z.infer<typeof AnthropicMessagesSchema>
+
 export const LlmSchema = z.object({
   provider: z.enum(PROVIDER_IDS),
   model: z.string().min(1),
@@ -271,6 +308,8 @@ export const LlmSchema = z.object({
   capabilities: CapabilitiesOverrideSchema.nullish(),
   params: LlmParamsSchema,
   openai_responses: OpenAIResponsesSchema.optional(),
+  gemini_interactions: GeminiInteractionsSchema.optional(),
+  anthropic_messages: AnthropicMessagesSchema.optional(),
   pricing: PricingSchema.nullish(),
 })
 
@@ -524,6 +563,17 @@ export interface ToolCallSummary {
   builtin?: true
 }
 
+export type NativeProviderUsage =
+  | { provider: 'gemini'; thought_tokens?: number; tool_input_tokens?: number; billed_searches?: number; hosted_step?: true }
+  | { provider: 'anthropic'; web_searches?: number; web_fetches?: number; code_executions?: number; hosted_step?: true }
+
+export interface NativeProviderOutput {
+  provider: 'gemini' | 'anthropic'
+  sources?: Array<{ type: 'url'; url: string; title?: string } | { type: 'file'; file_id: string; title?: string }>
+  search_suggestions?: string[]
+  structured_output?: true
+}
+
 export interface UsageCall {
   index: number
   status: 'ok' | 'failed' | 'unknown'
@@ -536,6 +586,7 @@ export interface UsageCall {
   cache_read_tokens: number
   cache_write_tokens: number
   reasoning_tokens: number
+  provider_usage?: NativeProviderUsage
   openai?: {
     service_tier?: string
     cache_write_30m_tokens?: number
@@ -669,6 +720,7 @@ export interface RunResult {
   llm_fallbacks?: LlmFallback[]
   /** Accepted inbox messages never appended to the history; only if the run accepted any (SPEC §4.11). */
   pending_messages?: UserMessage[]
+  provider_output?: NativeProviderOutput
   openai?: {
     structured_output?: true
     citations?: Array<{ url: string; title: string }>

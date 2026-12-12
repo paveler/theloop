@@ -87,6 +87,9 @@ export interface Texts {
   openaiPrefix: string
   openaiRefusal: string
   openaiIncomplete: string
+  nativeIncomplete: string
+  nativeReplayMissing: string
+  nativeDeferredUnsupported: string
   streamWithoutFinish: string
   contextTooLarge: string
   providerKeyRejected: string
@@ -195,6 +198,9 @@ const ru: Texts = {
   openaiPrefix: 'Не удалось продолжить задачу OpenAI после изменения истории.',
   openaiRefusal: 'Модель OpenAI отказалась отвечать.',
   openaiIncomplete: 'OpenAI не завершил ответ.',
+  nativeIncomplete: 'Провайдер не завершил запрос или вернул неподдерживаемый результат.',
+  nativeReplayMissing: 'Для продолжения нужны данные предыдущего шага провайдера.',
+  nativeDeferredUnsupported: 'Этот режим провайдера не поддерживает отложенный результат инструмента.',
   streamWithoutFinish: 'стрим завершился без finish-step',
   contextTooLarge: 'контекст не помещается в окно модели',
   providerKeyRejected: 'провайдер отверг ключ (HTTP 401)',
@@ -301,6 +307,9 @@ const en: Texts = {
   openaiPrefix: 'The OpenAI response cannot continue after a history change.',
   openaiRefusal: 'The OpenAI model refused to answer.',
   openaiIncomplete: 'OpenAI did not complete the response.',
+  nativeIncomplete: 'The provider did not complete the request or returned unsupported output.',
+  nativeReplayMissing: 'Continuation requires the previous provider step data.',
+  nativeDeferredUnsupported: 'This provider mode does not support deferred tool results.',
   streamWithoutFinish: 'the stream ended without finish-step',
   contextTooLarge: 'the context does not fit the model window',
   providerKeyRejected: 'the provider rejected the key (HTTP 401)',

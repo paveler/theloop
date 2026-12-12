@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Implemented for v1.8.0 |
 | Contract | Additive to `contract_version: "1"` |
 | Touches | SPEC §4.2, §4.11, §5.1–§5.3, §6, §7–§11, and §12.4 |
 | Release order | Gemini model transport, Claude Messages extensions, then hosted tools in verified combinations |
@@ -41,7 +41,7 @@ covers direct model calls.
 |---|---|
 | `llm.provider: "gemini"` | Selects Google AI Studio Interactions. Accepts the request key or `GEMINI_API_KEY` / `GEMINI_API_KEY_FILE`. Vertex AI IAM is outside this provider. |
 | `llm.gemini_interactions` | Optional strict object for Gemini only. `background` defaults to false. `state` is `"client"` by default, or `"provider"`. Background implies provider state. An explicit `state: "client"` with background is HTTP 400. |
-| `llm.gemini_interactions.thinking_level` | `minimal`, `low`, `medium`, or `high`, selected from the model's declared capabilities. Reject simultaneous `llm.params.thinking` for Gemini. Optional `thinking_summary: true` requests a summary on models that support it. |
+| `llm.gemini_interactions.thinking_level` | `low`, `medium`, `high`, or `xhigh`, selected from the documented release profiles. Reject simultaneous `llm.params.thinking` for Gemini. Optional `thinking_summary: true` requests a summary on models that support it. |
 | `llm.anthropic_messages` | Optional strict object for `provider: "anthropic"`. `thread: true` authorizes provider-held Message Threads. `task_budget_tokens` sets an advisory total, an integer from 20,000 through the engine total-token ceiling. Neither is enabled by default. |
 | `llm.{gemini_interactions,anthropic_messages}.json_schema` | Optional `{ name, schema }` for provider-native structured output on a supported model. Compile locally on receipt. Reject `output_checks` in the same run and combinations the provider does not support. |
 | `llm.{gemini_interactions,anthropic_messages}.hosted_tools` | Optional allowlist in §6 of this RFC. Ordinary HTTP tools stay in `tools[]`. |
@@ -58,11 +58,10 @@ models may use the baseline foreground text and function path after provider val
 
 `provider_output` is scoped to the winning provider and has shape
 `{ provider, sources?, structured_output? }`. Each source is an HTTP(S) URL citation
-`{ type: "url", url, title?, start?, end? }` or a provider file citation
-`{ type: "file", file_id, title? }`. Offsets are Unicode code-point offsets into the
-corresponding assistant text and are omitted when the provider gives no reliable mapping.
-Sources are capped at 100 per run. A provider-required attribution or search-suggestion
-payload needs a typed projection and a rendering contract before enabling that tool.
+`{ type: "url", url, title? }` or a provider file citation
+`{ type: "file", file_id, title? }`. The first release returns citations without offsets.
+Sources are capped at 100 per run. Google Search suggestions use a bounded authenticated
+result field. Render provider attribution under Google's terms and isolate the provider HTML.
 `provider_usage` is a discriminated record keyed by provider with documented numeric
 counters, rather than a copy of the vendor payload. For native structured output, validate
 the final text with the compiled schema before setting the success flag. A provider refusal
@@ -70,7 +69,7 @@ or a complete but invalid JSON result fails with a localized provider error and 
 reported usage. Length truncation follows the existing length outcome. The engine's
 fallback answer never carries `structured_output: true`.
 
-Gemini media uses a tagged source and preserves the existing OpenAI form.
+Gemini uses native JSON schemas and rejects `output_checks` in this release. Gemini media uses a tagged source and preserves the existing OpenAI form.
 
 ```json
 {
@@ -126,7 +125,8 @@ function. Preserve ordered model output, thought and function steps for stateles
 [Interactions](https://aistudio.google.com/docs/interactions-overview) · [Function calling](https://aistudio.google.com/docs/function-calling) · [Thought signatures](https://aistudio.google.com/docs/thought-signatures)
 
 Client state uses `store: false`. Provider state uses `store: true` and
-`previous_interaction_id` with only the appended tail. The engine retains the full effective
+`previous_interaction_id` with only the appended tail. Every child resends the system instruction, current tool
+declarations, generation configuration and response format. The engine retains the full effective
 history for local checks and can establish a new foreground chain with full replay when a
 prior interaction is definitely unavailable and no accepted action is outstanding. Expiry is
 different from ambiguous acceptance. Accepted jobs and their calls never fall back to another
@@ -135,10 +135,11 @@ candidate. Do not retry a create that might have been accepted without an ID.
 Background create returns an interaction ID. Poll with bounded abortable backoff. Keep the
 same ID on network failure, 429 or 5xx. A terminal completed result emits text once. An
 actionable client-function checkpoint dispatches through the normal tool loop and continues by
-creating a child interaction with the function results. Treat either `requires_action` or an
-authoritative completed response with pending function calls according to the pinned model and
-wire version. Launch that combination only after fixtures show both the continuation wire
-shape and the usage boundary. Unknown statuses or action shapes fail closed. No client tool
+creating a child interaction with the function results. With revision `2026-05-20`, only
+`interaction.completed` with `requires_action` and fully closed, supported function steps
+can dispatch calls. The final SSE event supplies usage and status, and the preceding events
+supply the ordered steps. Polling requires a complete `requires_action` snapshot. Reject
+calls on a plain `completed` response. Unknown statuses or action shapes fail closed. No client tool
 runs after a failed, cancelled or incomplete result. A pending action abandoned by a step
 limit, run termination or deferred write is cancelled where the provider allows it. A later
 run with the harness-owned result continues from authenticated stateless replay only if the
@@ -179,8 +180,8 @@ on documented and verified models with stable continuation accounting.
 **Message Threads.** Send the pinned `message-threads-2026-08-12` header and
 `thread: { type: "create" }` with the effective full prompt. Continue using the prior
 `message_stop` response ID, send only the new messages and omit `system` and `tools` as
-required by the wire. The logical prompt and pinned provider fields must match. A known
-expired thread can be recreated once for that step from full local history if that history is
+required by the wire. The logical prompt and pinned provider fields must match. An explicit `thread_not_found` rejection
+establishes expiry. The expired thread can be recreated once for that step from full local history if that history is
 valid for the requested mode and no content or unaccounted work was accepted on this attempt.
 Treat ambiguous errors as unknown and preserve the engine's no-retry-after-content rule.
 A prefix edit, changed tools, skill activation or final-answer mode that changes fixed fields
@@ -195,7 +196,8 @@ and tool declarations coherent. If a continuation needs a tool forbidden by the 
 policy, decline it and take the existing limit or fallback answer path. Drain the inbox only
 at a boundary where it is legal to append a user message. The first rollout keeps
 Messages-hosted tools and threads mutually exclusive until tests verify their composition
-with fixed tool declarations, repairs and limits.
+with fixed tool declarations, repairs and limits. Also reject mixed Claude-hosted and
+HTTP tools in the first release. Omit inbox user messages while resuming a native pause.
 [Anthropic server tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/server-tools)
 
 ## 5. Replay, accounting, and egress
@@ -203,7 +205,9 @@ with fixed tool declarations, repairs and limits.
 - Sign new replay envelopes with a dedicated purpose under the operator's engine key. Bind
   them to version, provider, wire dialect, exact model, effective origin, a keyed credential
   scope, mapped assistant content and a digest of the complete effective prefix, including
-  system and tool definitions. A stored provider ID is usable only with a matching envelope
+  system and tool definitions. The assistant projection excludes engine annotations such
+  as `operation_id`. An unsealed or oversized same-turn checkpoint cannot dispatch a tool
+  that depends on its later replay. A stored provider ID is usable only with a matching envelope
   or a handle returned earlier in the current run. Never trust raw IDs in `meta` or request
   options. Expired, edited, foreign and over-limit envelopes cannot authorize a continuation.
 - Retain the expected order of signed thoughts or native blocks. Clean canonical replay may
@@ -218,7 +222,8 @@ with fixed tool declarations, repairs and limits.
   twice. Claude input already excludes cache reads and writes. Gemini uses the pinned
   Interactions usage definition. Preserve its separate thinking or tool counters when
   supplied and include them in billed totals only where the provider defines them as
-  separately billable. A provider ID and missing final usage produce one conservative
+  separately billable. For Gemini, add thought tokens to output and internal tool prompt
+  tokens to input when the wire total confirms they are separate. A provider ID and missing final usage produce one conservative
   unknown attempt, including the reserved output budget.
 - Check time, token and cost budgets against effective full context even when a provider
   receives just a delta. Use documented bounded media accounting. If duration and media
@@ -238,7 +243,8 @@ with fixed tool declarations, repairs and limits.
 ## 6. Hosted tools and session-based agents
 
 Start with `google_search` and `code_execution` for Gemini, and `web_search`, `web_fetch`
-and `code_execution` for Claude. Files or sandboxes that outlive one provider turn require a
+and `code_execution` for Claude. Claude uses basic `web_search_20250305` and
+`web_fetch_20250910`, without implicit code execution for filtering. Files or sandboxes that outlive one provider turn require a
 separate resource-ownership design. Each adapter owns its tool names and versions. All
 provider-hosted execution stays outside the HTTP tool invariant. Reject unsupported native
 tool combinations rather than silently dropping one of the declarations.
@@ -249,8 +255,8 @@ named `max_hosted_steps` from 1 to 8, counting any provider attempt that offered
 tool, including ambiguous submissions. This limits how many attempts can offer the tool.
 The provider can still make several internal calls in one attempt. Require that budget
 whenever native tools are enabled. Disallow hosted tools in repairs, the text-only final
-step, and any final step where existing §10.1 would prohibit execution. Reject `max_cost`
-with hosted tools until tool charges can be reserved conservatively. Return sources with
+step, and any final step where existing §10.1 would prohibit execution. Reject `max_cost` and a request token price list with hosted tools until separate charges
+can be reported without misrepresenting the price as the full cost. Return sources with
 their original meaning, including provider attribution where required by verified fixtures.
 [Google Search grounding](https://aistudio.google.com/docs/google-search) · [Claude server tools](https://platform.claude.com/docs/en/agents-and-tools/tool-use/server-tools)
 

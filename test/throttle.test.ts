@@ -48,6 +48,7 @@ function settings(overrides: Partial<ThrottleSettings> = {}): ThrottleSettings {
     enabled: true,
     maxConcurrency: {
       anthropic: 16,
+      gemini: 16,
       openai: 16,
       deepseek: 16,
       glm: 16,

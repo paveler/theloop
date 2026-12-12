@@ -17,6 +17,8 @@ import {
 import type { EgressClient } from '../egress/client.js'
 import { EngineError } from '../errors.js'
 import { ASTRA, LONG_RUN_TIMEOUT } from '../providers/openai-responses.js'
+import { knownClaudeExtensionModel } from '../providers/anthropic-messages.js'
+import { GEMINI_MEDIA_TOTAL_CAP, knownGeminiModel } from '../providers/gemini-interactions.js'
 import { log } from '../log.js'
 import type { ModelFactory, ResolvedModel } from '../providers/factory.js'
 import { validateImages } from './images.js'
@@ -64,6 +66,7 @@ export function validateRunRequest(
   }
   const request = parsed.data
   validateResponses(request)
+  validateNativeProviders(request)
 
   // history invariant: every tool_call has a paired tool message, and the history ends
   // with user or tool (SPEC §5)
@@ -153,7 +156,7 @@ function assertSkills(request: RunRequest): void {
 
 function validateResponses(request: RunRequest): void {
   const hasMedia = request.messages.some((message) => message.role === 'user' &&
-    message.content.some((part) => part.type === 'audio' || part.type === 'video'))
+    message.content.some((part) => (part.type === 'audio' || part.type === 'video') && 'file_id' in part))
   const long = (request.limits.timeout_ms ?? 0) > LIMIT_CAPS.timeout_ms
   for (const [index, llm] of request.llm_chain.entries()) inEntry(request, index, () => {
     const options = llm.openai_responses
@@ -208,6 +211,73 @@ function validateResponses(request: RunRequest): void {
   })
 }
 
+function usesGeminiMedia(request: RunRequest): boolean {
+  return request.messages.some((message) => message.role === 'user' &&
+    message.content.some((part) => 'source' in part && part.source.provider === 'gemini'))
+}
+
+function validateNativeProviders(request: RunRequest): void {
+  const media = usesGeminiMedia(request)
+  const long = (request.limits.timeout_ms ?? 0) > LIMIT_CAPS.timeout_ms
+  const outputChecks = (request.output_checks?.length ?? 0) > 0
+  for (const [index, llm] of request.llm_chain.entries()) inEntry(request, index, () => {
+    const gemini = llm.gemini_interactions
+    const claude = llm.anthropic_messages
+    const reject = (message: string): never => { throw new EngineError('bad_request', message) }
+    if (gemini && llm.provider !== 'gemini') reject('llm.gemini_interactions requires provider gemini')
+    if (claude && llm.provider !== 'anthropic') reject('llm.anthropic_messages requires provider anthropic')
+    if (media && (llm.provider !== 'gemini' || !llm.api_key || request.llm_chain.length !== 1)) {
+      reject('Gemini audio and video require one Gemini candidate with a request API key')
+    }
+    const hosted = gemini?.hosted_tools ?? claude?.hosted_tools ?? []
+    const hostedBudget = gemini?.max_hosted_steps ?? claude?.max_hosted_steps
+    const format = gemini?.json_schema ?? claude?.json_schema
+    if (Boolean(hosted.length) !== Boolean(hostedBudget) || new Set(hosted).size !== hosted.length) {
+      reject('Native hosted tools require distinct tools and max_hosted_steps')
+    }
+    if ((gemini?.background || gemini?.state === 'provider' || claude?.thread || claude?.task_budget_tokens ||
+        format || hosted.length) && request.llm_chain.length !== 1) {
+      reject('This provider mode requires a single candidate')
+    }
+    if (format && (outputChecks || hosted.length > 0)) reject('Native structured output cannot be combined with output checks or hosted tools')
+    if (hosted.length && (llm.pricing || request.limits.max_cost != null || outputChecks)) {
+      reject('Native hosted tools cannot be combined with pricing, max_cost or output checks')
+    }
+    if (media && request.limits.max_cost != null) reject('max_cost is unavailable with Gemini audio or video')
+    if (llm.provider === 'gemini') {
+      if (llm.params.thinking || llm.params.seed !== undefined) reject('Gemini uses thinking_level and does not accept seed')
+      if (outputChecks) reject('Gemini uses native json_schema instead of output_checks in this release')
+      if ((media || gemini?.background || gemini?.thinking_level || gemini?.thinking_summary || hosted.length || format)
+          && !knownGeminiModel(llm.model)) reject('These Gemini options require a supported model profile')
+      if (gemini?.background && gemini.state === 'client') reject('Gemini background mode requires provider state')
+      if (gemini?.background && long && (request.wait || !request.callback)) reject('Long Gemini runs require wait false and a callback')
+      if (gemini?.background && request.tools.some((tool) => tool.effect === 'write')) {
+        reject('Gemini background mode excludes write tools')
+      }
+      if (gemini?.thinking_level === 'minimal') {
+        reject('This Gemini model profile does not support minimal thinking')
+      }
+      if (gemini?.thinking_level === 'xhigh' && llm.model !== 'gemini-4-hydrogen' && llm.model !== 'gemini-4-neon') {
+        reject('This Gemini model profile does not support xhigh thinking')
+      }
+    }
+    if (claude) {
+      if ((claude.thread || claude.task_budget_tokens || format || hosted.length) && !knownClaudeExtensionModel(llm.model)) {
+        reject('These Claude options require a supported model profile')
+      }
+      if (claude.task_budget_tokens && (claude.thread || outputChecks || hosted.length ||
+          request.tools.some((tool) => tool.effect === 'write'))) {
+        reject('Claude task budgets exclude threads, output checks, hosted tools and write tools')
+      }
+      if ((claude.thread && outputChecks) || (hosted.length && (claude.thread || request.tools.length || usesSkills(request)))) {
+        reject('Claude threads exclude output checks and hosted tools cannot be mixed with HTTP tools or threads')
+      }
+      if (claude.max_search_uses && !claude.hosted_tools?.includes('web_search')) reject('max_search_uses requires web_search')
+      if (claude.max_fetch_uses && !claude.hosted_tools?.includes('web_fetch')) reject('max_fetch_uses requires web_fetch')
+    }
+  })
+}
+
 const KNOWN_PARAMS = new Set(['temperature', 'top_p', 'stop', 'seed', 'thinking', 'cache'])
 
 function warnUnknownParams(llm: Llm): void {
@@ -243,7 +313,9 @@ function assertSameCurrency(chain: readonly Llm[]): void {
 export function resolveLimits(request: RunRequest, providerMaxTokens: number): Limits {
   const input = request.limits
   const responses = request.llm_chain.length === 1 ? request.llm_chain[0]?.openai_responses : undefined
-  const timeoutCap = responses?.background || responses?.persistent ? LONG_RUN_TIMEOUT : LIMIT_CAPS.timeout_ms
+  const backgroundGemini = request.llm_chain.length === 1 && request.llm_chain[0]?.gemini_interactions?.background
+  const timeoutCap = responses?.background || responses?.persistent || backgroundGemini ? LONG_RUN_TIMEOUT : LIMIT_CAPS.timeout_ms
+  const totalCap = usesGeminiMedia(request) ? GEMINI_MEDIA_TOTAL_CAP : LIMIT_CAPS.max_total_tokens
   const limits: Limits = {
     max_steps: Math.min(input.max_steps ?? LIMIT_DEFAULTS.max_steps, LIMIT_CAPS.max_steps),
     max_tokens: Math.min(input.max_tokens ?? LIMIT_DEFAULTS.max_tokens, providerMaxTokens),
@@ -253,7 +325,7 @@ export function resolveLimits(request: RunRequest, providerMaxTokens: number): L
     ),
     max_total_tokens: Math.min(
       input.max_total_tokens ?? LIMIT_DEFAULTS.max_total_tokens,
-      LIMIT_CAPS.max_total_tokens,
+      totalCap,
     ),
     timeout_ms: Math.min(input.timeout_ms ?? LIMIT_DEFAULTS.timeout_ms, timeoutCap),
     tool_result_max_bytes: Math.min(
