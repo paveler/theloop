@@ -193,6 +193,7 @@ export const PROVIDER_IDS = [
   'anthropic',
   'gemini',
   'openai',
+  'openrouter',
   'deepseek',
   'glm',
   'gigachat',
@@ -564,6 +565,7 @@ export interface ToolCallSummary {
 }
 
 export type NativeProviderUsage =
+  | { provider: 'openrouter'; cost: number }
   | { provider: 'gemini'; thought_tokens?: number; tool_input_tokens?: number; billed_searches?: number; hosted_step?: true }
   | { provider: 'anthropic'; web_searches?: number; web_fetches?: number; code_executions?: number; hosted_step?: true }
 

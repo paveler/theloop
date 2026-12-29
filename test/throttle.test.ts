@@ -55,6 +55,7 @@ function settings(overrides: Partial<ThrottleSettings> = {}): ThrottleSettings {
       gigachat: 4,
       minimax: 16,
       kimi: 16,
+      openrouter: 16,
       'openai-compatible': 16,
       endpoint: 16,
     },

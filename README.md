@@ -83,7 +83,7 @@ intents, limits and everything else — [SPEC.md](SPEC.md).
   price list, with token and cost budgets.
 - **Controlled egress.** HTTPS only, host allowlist, no private IPs, no redirects, header
   filtering; provider keys never in logs, SSE, callbacks or error bodies.
-- **Providers.** Anthropic, OpenAI, DeepSeek, GLM (z.ai), GigaChat, MiniMax, Kimi and any
+- **Providers.** Anthropic, OpenAI, OpenRouter, DeepSeek, GLM (z.ai), GigaChat, MiniMax, Kimi and any
   OpenAI-compatible endpoint, with per-key queues and AIMD rate limiting.
 - **Fallback chain.** Send `llm` as an array, and a provider failure moves the run to the
   next model instead of failing it. The result says which model answered and why the

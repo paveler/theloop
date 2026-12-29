@@ -277,6 +277,13 @@ export async function streamStep(params: StreamStepParams): Promise<StepOutcome>
         case 'finish-step': {
           outcome.finishReason = chunk.finishReason
           outcome.usage = chunk.usage
+          // OpenRouter reports the charge in credits on the last usage frame (§8.1).
+          if (params.provider === 'openrouter') {
+            const cost = chunk.usage.raw?.cost
+            if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) {
+              outcome.providerUsage = { provider: 'openrouter', cost }
+            }
+          }
           outcome.providerMetadata = chunk.providerMetadata
           outcome.providerRequestId = chunk.response?.id ?? null
           break

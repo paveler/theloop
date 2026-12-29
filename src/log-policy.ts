@@ -20,7 +20,7 @@ export const NO_CLASSES: ClassSet = new Set()
 export const OMITTED = '[omitted]'
 
 /** contracts.ts PROVIDER_IDS, repeated here: contracts imports this module. */
-const KNOWN_PROVIDERS = ['anthropic', 'openai', 'deepseek', 'glm', 'gigachat', 'minimax', 'kimi', 'openai-compatible', 'endpoint'] as const
+const KNOWN_PROVIDERS = ['anthropic', 'openai', 'openrouter', 'deepseek', 'glm', 'gigachat', 'minimax', 'kimi', 'openai-compatible', 'endpoint'] as const
 
 export function isAllClasses(set: ClassSet): boolean {
   return set.size === CONTENT_CLASSES.length

@@ -202,7 +202,7 @@ export function buildModel(llm: Llm, config: Config, egress: EgressClient): Reso
   const responsesOptions = llm.openai_responses
   const astra = !!responsesOptions && ASTRA.test(llm.model)
   const contextWindow =
-    llm.context_window_tokens ?? (astra ? 1_050_000 : llm.provider === 'gemini' ? GEMINI_CONTEXT : contextWindowFor(llm.model, config.maxContextFallback))
+    llm.context_window_tokens ?? (astra ? 1_050_000 : llm.provider === 'gemini' ? GEMINI_CONTEXT : contextWindowFor(llm.model, config.maxContextFallback, llm.provider))
 
   const newClaude = llm.provider === 'anthropic' && isNewClaude(llm.model)
   const providerOptions: Record<string, Record<string, unknown>> = {}

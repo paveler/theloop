@@ -1488,6 +1488,11 @@ passed (§8.3). Money and tenant quotas belong to the harness.
 - `reasoning_tokens` — informational; Anthropic includes them in `output_tokens`, and the
   engine does **not** subtract them.
 - `provider_request_id` — for reconciling with the provider console.
+- OpenRouter calls that report a finite, nonnegative `usage.cost` include
+  `provider_usage: { provider: "openrouter", cost: <credits> }`. Zero is valid.
+  This is the [provider-reported charge](https://openrouter.ai/docs/cookbook/administration/usage-accounting)
+  for this attempt. The engine still uses only `llm.pricing` for `usage.cost` and
+  `limits.max_cost` (§8.3).
 - Usage is returned for **every** terminal status, including `failed` and `cancelled`.
 - Repair steps (§5.4) are ordinary attempts in `calls[]`: they count toward usage, not
   toward `timing.steps`.
@@ -1527,7 +1532,7 @@ at `lost` runs and `unknown_calls`.
 
 ### 9.1 Allowlist by type
 
-`llm.provider` ∈ `anthropic | openai | deepseek | glm | gigachat | minimax | kimi | openai-compatible | endpoint`
+`llm.provider` ∈ `anthropic | openai | openrouter | deepseek | glm | gigachat | minimax | kimi | openai-compatible | endpoint`
 (`endpoint` — an operator-defined model server, §9.6).
 Named providers are defined in code: kind (native `anthropic` / OpenAI dialect), a
 **built-in** `base_url`, the env key name, hard caps (§10), capabilities (§9.2), window
@@ -1538,7 +1543,7 @@ used with an arbitrary `base_url`.
 Key resolution: `llm.api_key` → else the named provider's env key → else
 `400 provider_key_missing`. **Keys never reach logs, SSE, the callback or error bodies.**
 
-**Base URL overrides.** `<PROVIDER>_BASE_URL` (`ANTHROPIC_`, `OPENAI_`, `DEEPSEEK_`, `GLM_`,
+**Base URL overrides.** `<PROVIDER>_BASE_URL` (`ANTHROPIC_`, `OPENAI_`, `OPENROUTER_`, `DEEPSEEK_`, `GLM_`,
 `GIGACHAT_`, `MINIMAX_`, `KIMI_`) points a named provider at an on-prem installation of the same
 API or a corporate gateway that speaks it. Set by the operator, it is trusted like a built-in
 URL: the env key goes there. Everything else about the provider (dialect, capabilities, caps,
@@ -1549,6 +1554,18 @@ GigaChat has two destinations: `GIGACHAT_OAUTH_URL` overrides the OAuth host, an
 together or not at all; the token cache is keyed by OAuth URL + key + scope.
 `EGRESS_PUBLIC_PROVIDERS=0` turns the built-in public hosts off: an `llm` entry that would use
 one is refused on receipt with `400 egress_denied`.
+
+**OpenRouter.** Set `llm.provider` to `openrouter` and pass the full model slug, for
+example `openai/gpt-4.1-mini`. The Chat Completions adapter uses
+`https://openrouter.ai/api/v1` and `OPENROUTER_API_KEY`. The output cap is 32 000
+tokens. Parallel tools default to off because support varies by route.
+
+Built-in windows use the [model catalog](https://openrouter.ai/api/v1/models)
+`context_length` for exact slugs. `openai/gpt-4o` has 128 000 tokens,
+`openai/gpt-4.1` and `openai/gpt-4.1-mini` have 1 047 576, `openai/gpt-5` has
+400 000, `anthropic/claude-opus-4.5` has 200 000 and `anthropic/claude-sonnet-4.5`
+has 1 000 000. Other slugs use `MAX_CONTEXT_FALLBACK`. An explicit
+`llm.context_window_tokens` takes precedence (§5.1).
 
 **GigaChat (Sber).** `api_key` is the "authorization key" (Basic); the engine obtains the
 OAuth token itself (`POST ngw.devices.sberbank.ru:9443/api/v2/oauth`, ≈ 30 min). Scope —
@@ -1679,6 +1696,7 @@ some tiers; the default `PROVIDER_MAX_CONCURRENCY_GLM` is 4 (§11.6).
 | Gemini Interactions | full | yes | yes (terminal usage) | read | signed thought steps |
 | Anthropic | full | yes | yes | read / write | thinking (signed) |
 | OpenAI | full | yes | yes (`include_usage`) | read | reasoning (o-series) |
+| OpenRouter | model dependent | default no | yes (`include_usage`) | read when reported | model dependent |
 | DeepSeek | full | yes | yes | read | reasoning (R-series) |
 | GLM | full; ignores `tool_choice: none` — such steps go without tools (§9.1) | yes | yes (`include_usage`) | read (automatic) | `reasoning_content`, interleaved |
 | GigaChat | full, through the `functions` translator (§9.1) | no | yes (final chunk) | read (`precached_prompt_tokens`, within an `X-Session-ID` session) | — |
@@ -2322,7 +2340,7 @@ together with a base URL override for the same provider is a startup error, and 
 no proxy.
 
 **Provider proxies.** A named provider with env `<PROVIDER>_PROXY_URL` (`ANTHROPIC_`,
-`OPENAI_`, `DEEPSEEK_`, `GLM_`, `GIGACHAT_`, `MINIMAX_`, `KIMI_`) goes through the proxy; others go
+`OPENAI_`, `OPENROUTER_`, `DEEPSEEK_`, `GLM_`, `GIGACHAT_`, `MINIMAX_`, `KIMI_`) goes through the proxy; others go
 directly, `openai-compatible` always directly. Schemes `http:`, `https:` (CONNECT) or
 `socks5:`, credentials in the URL; a malformed URL — the engine does not start. TLS to
 the provider is end-to-end: the proxy sees only the host, never the key. The proxy
@@ -2832,7 +2850,7 @@ SHUTDOWN_GRACE_MS=7000
 MAX_CONTEXT_FALLBACK=128000
 PROVIDER_THROTTLE=1                        # provider queue and AIMD (§11.6); 0 — off
 PROVIDER_MAX_CONCURRENCY_DEFAULT=16        # ceiling of parallel calls per provider key
-PROVIDER_MAX_CONCURRENCY_GIGACHAT=6        # likewise _ANTHROPIC / _OPENAI / _DEEPSEEK / _MINIMAX / _KIMI / _OPENAI_COMPATIBLE
+PROVIDER_MAX_CONCURRENCY_GIGACHAT=6        # likewise _ANTHROPIC / _OPENAI / _OPENROUTER / _DEEPSEEK / _MINIMAX / _KIMI / _OPENAI_COMPATIBLE
 PROVIDER_MAX_CONCURRENCY_GLM=4
 PROVIDER_QUEUE_TIMEOUT_MS=60000            # max wait for a slot; cut by the remaining timeout_ms
 PROVIDER_THROTTLE_COOLDOWN_MS=1000         # pause in granting slots after a 429
@@ -2850,14 +2868,14 @@ LOG_DIR=                                   # disk journal (§12.4): day files he
 LOG_RETENTION_DAYS=7                       # day files older than this are deleted; 0 — today only
 LOG_DIR_MAX_BYTES=2147483648               # 2 GB; over it the oldest days are deleted first
 LOG_DISK_CONTENT_MAX_CHARS=200000          # cap of one content field on disk
-ANTHROPIC_API_KEY= OPENAI_API_KEY= DEEPSEEK_API_KEY= GLM_API_KEY= MINIMAX_API_KEY= KIMI_API_KEY=
-ANTHROPIC_PROXY_URL= OPENAI_PROXY_URL=     # provider proxy (§11.4); likewise DEEPSEEK_ / GLM_ / GIGACHAT_ / MINIMAX_ / KIMI_
+ANTHROPIC_API_KEY= OPENAI_API_KEY= OPENROUTER_API_KEY= DEEPSEEK_API_KEY= GLM_API_KEY= MINIMAX_API_KEY= KIMI_API_KEY=
+ANTHROPIC_PROXY_URL= OPENAI_PROXY_URL=     # provider proxy (§11.4); likewise OPENROUTER_ / DEEPSEEK_ / GLM_ / GIGACHAT_ / MINIMAX_ / KIMI_
 GIGACHAT_AUTH_KEY= GIGACHAT_SCOPE=GIGACHAT_API_PERS
 NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt   # set in the Dockerfile
 EGRESS_PRIVATE_CIDRS=                      # private ranges egress may reach (§11.4); unset — none
 EGRESS_HTTP_HOSTS=                         # hosts reachable over plain http (allowlist syntax)
 EGRESS_PUBLIC_PROVIDERS=1                  # 0 — built-in public provider hosts are off
-ANTHROPIC_BASE_URL= OPENAI_BASE_URL=       # base URL override (§9.1); likewise DEEPSEEK_ / GLM_ / MINIMAX_ / KIMI_
+ANTHROPIC_BASE_URL= OPENAI_BASE_URL=       # base URL override (§9.1); likewise OPENROUTER_ / DEEPSEEK_ / GLM_ / MINIMAX_ / KIMI_
 GIGACHAT_BASE_URL= GIGACHAT_OAUTH_URL=     # GigaChat on-prem: both or neither
 LLM_ENDPOINT_<NAME>_URL=                   # model endpoint (§9.6); _KIND, _API_KEY, _CONTEXT_WINDOW, …
 LOG_CONTENT=all                            # all | none | classes to keep (§12.5)
