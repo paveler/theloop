@@ -71,6 +71,16 @@ export const PROVIDERS: Record<ProviderId, ProviderEntry> = {
     includeUsage: true,
     honorsToolChoiceNone: true,
   },
+  openrouter: {
+    kind: 'openai-compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    envKey: 'openrouter',
+    // Parallel tool support varies with the routed model (§9.2).
+    capabilities: { parallel_tools: false, usage_in_stream: true },
+    maxTokensCap: 32_000,
+    includeUsage: true,
+    honorsToolChoiceNone: true,
+  },
   deepseek: {
     kind: 'openai-compatible',
     baseUrl: 'https://api.deepseek.com/v1',
@@ -172,7 +182,18 @@ const CONTEXT_PROFILES: Array<[RegExp, number]> = [
   [/^kimi-k3/i, 1_048_576],
 ]
 
-export function contextWindowFor(model: string, fallback: number): number {
+// OpenRouter publishes per-slug context_length. Routes can differ from direct models (§5.1).
+const OPENROUTER_WINDOWS = new Map<string, number>([
+  ['openai/gpt-4o', 128_000],
+  ['openai/gpt-4.1', 1_047_576],
+  ['openai/gpt-4.1-mini', 1_047_576],
+  ['openai/gpt-5', 400_000],
+  ['anthropic/claude-opus-4.5', 200_000],
+  ['anthropic/claude-sonnet-4.5', 1_000_000],
+])
+
+export function contextWindowFor(model: string, fallback: number, provider?: ProviderId): number {
+  if (provider === 'openrouter') return OPENROUTER_WINDOWS.get(model) ?? fallback
   for (const [re, size] of CONTEXT_PROFILES) if (re.test(model)) return size
   return fallback
 }
